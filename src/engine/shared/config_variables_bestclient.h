@@ -682,3 +682,9 @@ MACRO_CONFIG_INT(BcKeybindMapFormat, bc_keybind_map_format, 2, 0, 2, CFGFLAG_CLI
 
 // Profiler
 MACRO_CONFIG_INT(BcProfiler, bc_profiler, 0, 0, 1, CFGFLAG_CLIENT, "Show the BestClient profiler overlay")
+
+// FClient in-game side panels
+MACRO_CONFIG_INT(FcGameSavesPanel, fc_game_saves_panel, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Show the Saves mini-window in the in-game Game menu")
+MACRO_CONFIG_INT(FcGameRecentMapsPanel, fc_game_recent_maps_panel, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Show the Recent Maps mini-window in the in-game Game menu")
+MACRO_CONFIG_INT(FcGameSavesCollapsed, fc_game_saves_collapsed, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Collapse the Saves mini-window in the in-game Game menu")
+MACRO_CONFIG_INT(FcGameRecentMapsCollapsed, fc_game_recent_maps_collapsed, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Collapse the Recent Maps mini-window in the in-game Game menu")

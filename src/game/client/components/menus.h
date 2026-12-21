@@ -569,6 +569,9 @@ protected:
 	// found in menus_ingame.cpp
 	STextContainerIndex m_MotdTextContainerIndex;
 	void RenderGame(CUIRect MainView);
+	void RenderGameSidePanels(CUIRect MainView);
+	void RenderGameSavesPanel(CUIRect Panel);
+	void RenderGameRecentMapsPanel(CUIRect Panel);
 	void PopupConfirmDisconnect();
 	void PopupConfirmDisconnectDummy();
 	void PopupConfirmDiscardTouchControlsChanges();
@@ -822,6 +825,7 @@ public:
 	int Popup() const { return m_Popup; }
 	CServerMapPreview &ServerMapPreview() { return m_ServerMapPreview; }
 	bool IsIngameGamePage() const { return m_MenuActive && Client()->State() == IClient::STATE_ONLINE && m_GamePage == PAGE_GAME; }
+	static void NotifySavesFileUpdated();
 	bool IsServerBrowserPageActive() const
 	{
 		return (Client()->State() == IClient::STATE_OFFLINE && m_MenuPage >= PAGE_INTERNET && m_MenuPage <= PAGE_FAVORITE_COMMUNITY_5) ||

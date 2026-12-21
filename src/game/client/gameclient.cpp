@@ -204,6 +204,7 @@ void CGameClient::OnConsoleInit()
 					      &m_EgoFinishedMaps, // bestclient
 					      &m_SavedMaps, // bestclient
 					      &m_Notes, // fclient
+					      &m_RecentMaps, // fclient
 					      &m_LegitFinishedMaps, // bestclient
 					      &m_ShowPoints, // bestclient
 					      &m_ClientIndicator, // bestclient
@@ -6043,6 +6044,7 @@ void CGameClient::StoreSave(const char *pTeamMembers, const char *pGeneratedCode
 	}
 	CsvWrite(File, std::size(SAVES_HEADER), apColumns);
 	io_close(File);
+	CMenus::NotifySavesFileUpdated();
 }
 
 // TClient

@@ -3085,7 +3085,10 @@ if(CLIENT)
     components/bestclient/saved_maps.h
     components/bestclient/notes.cpp
     components/bestclient/notes.h
+    components/bestclient/recent_maps.cpp
+    components/bestclient/recent_maps.h
     components/bestclient/menus_fclient.cpp
+    components/bestclient/menus_game_panels.cpp
     components/bestclient/menus_notes.cpp
     components/bestclient/menus_saved_maps.cpp
     components/bestclient/ego_finished_maps.h

@@ -26,6 +26,7 @@
 #include <game/client/components/bestclient/chat_scroll.h> // bestclient
 #include <game/client/components/censor.h>
 #include <game/client/components/hud_layout.h> // bestclient
+#include <game/client/components/menus.h> // fclient
 #include <game/client/components/scoreboard.h>
 #include <game/client/components/skins.h>
 #include <game/client/components/sounds.h>
@@ -1038,6 +1039,7 @@ void CChat::StoreSave(const char *pText)
 	}
 	CsvWrite(File, 4, apColumns);
 	io_close(File);
+	CMenus::NotifySavesFileUpdated();
 }
 
 void CChat::AddLine(int ClientId, int Team, const char *pLine)

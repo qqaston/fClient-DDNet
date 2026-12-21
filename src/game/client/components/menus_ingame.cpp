@@ -397,6 +397,11 @@ void CMenus::RenderGame(CUIRect MainView)
 			}
 		}
 	}
+
+	if(!(g_Config.m_ClTouchControls && GameClient()->m_TouchControls.IsEditingActive()))
+	{
+		RenderGameSidePanels(MainView);
+	}
 }
 
 void CMenus::PopupConfirmDisconnect()

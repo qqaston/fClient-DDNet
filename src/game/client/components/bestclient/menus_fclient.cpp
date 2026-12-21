@@ -170,18 +170,17 @@ void CMenus::RenderSettingsFClientGeneral(CUIRect MainView)
 		static int s_FClientMapPreviewId = 0;
 		DoButton_CheckBoxAutoVMarginAndSet(&s_FClientMapPreviewId, "Vista previa interactiva de mapas en navegador", &g_Config.m_BcServerMapPreview, &Row, LineSize);
 
-		Card.HSplitTop(10.0f, nullptr, &Card);
-		CUIRect NoteBox;
-		Card.HSplitTop(64.0f, &NoteBox, &Card);
-		NoteBox.Draw(ColorRGBA(0.0f, 0.0f, 0.0f, 0.18f), IGraphics::CORNER_ALL, 6.0f);
-		NoteBox.Margin(8.0f, &NoteBox);
-		SLabelProperties NoteProps;
-		NoteProps.m_MaxWidth = NoteBox.w;
-		TextRender()->TextColor(ColorRGBA(0.78f, 0.82f, 0.88f, 0.9f));
-		Ui()->DoLabel(&NoteBox, "Espacio reservado para las próximas configuraciones exclusivas de FClient.", 11.5f, TEXTALIGN_ML, NoteProps);
-		TextRender()->TextColor(TextRender()->DefaultTextColor());
+		Card.HSplitTop(4.0f, nullptr, &Card);
+		Card.HSplitTop(LineSize, &Row, &Card);
+		static int s_FClientSavesPanelId = 0;
+		DoButton_CheckBoxAutoVMarginAndSet(&s_FClientSavesPanelId, "Mini ventana de Saves en menú Juego (izquierda)", &g_Config.m_FcGameSavesPanel, &Row, LineSize);
 
-		Card.HSplitTop(12.0f, nullptr, &Card);
+		Card.HSplitTop(4.0f, nullptr, &Card);
+		Card.HSplitTop(LineSize, &Row, &Card);
+		static int s_FClientRecentPanelId = 0;
+		DoButton_CheckBoxAutoVMarginAndSet(&s_FClientRecentPanelId, "Mini ventana de Mapas Recientes en menú Juego (derecha)", &g_Config.m_FcGameRecentMapsPanel, &Row, LineSize);
+
+		Card.HSplitTop(22.0f, nullptr, &Card);
 		Card.HSplitTop(LineSize, &Row, &Card);
 		char aVer[64];
 		str_format(aVer, sizeof(aVer), "Versión actual: fClient %s", BESTCLIENT_VERSION);
