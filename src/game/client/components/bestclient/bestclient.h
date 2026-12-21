@@ -2,19 +2,20 @@
 #ifndef GAME_CLIENT_COMPONENTS_BESTCLIENT_BESTCLIENT_H
 #define GAME_CLIENT_COMPONENTS_BESTCLIENT_BESTCLIENT_H
 
+#include "animated_skin.h"
+#include "changelog.h"
+#include "menu_media_background.h"
+#include "shared_gunpacks.h"
+
 #include <base/color.h>
 #include <base/vmath.h>
 
+#include <engine/client.h>
 #include <engine/client/enums.h>
 #include <engine/graphics.h>
 
 #include <game/client/component.h>
 #include <game/teamscore.h>
-
-#include "changelog.h"
-#include "menu_media_background.h"
-#include "shared_gunpacks.h"
-#include "animated_skin.h"
 
 #include <memory>
 #include <string>
@@ -24,6 +25,7 @@ class IHttpRequest;
 class IConfigManager;
 class IStorage;
 
+class CManagedTeeRenderInfo;
 class CTeeRenderInfo;
 
 constexpr float BESTCLIENT_LOCAL_HAMMER_HIT_RADIUS = 120.0f;
@@ -35,6 +37,8 @@ bool BestClientShouldMuteOthersAirJumpSound(bool MuteEnabled, bool IsOtherPlayer
 bool BestClientIsLocalHammerHitEvent(vec2 HitPos, bool LocalJustFired, vec2 LocalPos, float Radius = BESTCLIENT_LOCAL_HAMMER_HIT_RADIUS);
 
 class CGameClient;
+class CUIRect;
+struct SUIAnimator;
 class IGraphics;
 struct CDataSprite;
 bool BestClientShouldEnchant(const CGameClient *pGameClient, int ClientId, bool Weapon = false);
@@ -47,6 +51,7 @@ void BestClientPlayHammerHit(CGameClient *pGameClient, vec2 Pos, float Alpha, fl
 class CBestClient : public CComponent
 {
 	CMenuMediaBackground m_MenuMediaBackground;
+	IGraphics::CTextureHandle m_SeasonalButtonsTexture;
 	CChangelog m_Changelog;
 	CSharedGunpacks m_SharedGunpacks;
 	CAnimatedSkin m_AnimatedSkin;
@@ -78,6 +83,7 @@ class CBestClient : public CComponent
 
 	void UpdateFindHours();
 	void ResetFindHours();
+	void DrawSeasonalButtonDecoration(const CUIRect &Rect, const CUIRect &TextureRect);
 	static void SaveUiThemeFileCallback(IConfigManager *pConfigManager, void *pUserData);
 	static void SaveChatMutePartsCallback(IConfigManager *pConfigManager, void *pUserData);
 
@@ -95,6 +101,8 @@ public:
 
 	CMenuMediaBackground &MenuMediaBackground() { return m_MenuMediaBackground; }
 	const CMenuMediaBackground &MenuMediaBackground() const { return m_MenuMediaBackground; }
+	void RenderSeasonalButtonSnow(const CUIRect &Button);
+	void RenderSeasonalBestClientTabOrnament(const CUIRect &Button, const SUIAnimator *pAnimator = nullptr);
 	CChangelog &Changelog() { return m_Changelog; }
 	void OnGunpackLoaded(const char *pPath);
 	IGraphics::CTextureHandle HeldWeaponTexture(int ClientId, int Weapon, bool Ghost);
@@ -102,6 +110,10 @@ public:
 	CAnimatedSkin &AnimatedSkin() { return m_AnimatedSkin; }
 	IGraphics::CTextureHandle SpectatedCursorTexture(int ClientId, int Weapon);
 
+	int ClientSideSkinSlot(int ClientId) const;
+	void ApplyClientSideSkinForSlot(CTeeRenderInfo &RenderInfo, int Slot);
+	CTeeRenderInfo TeeRenderInfoForClient(int ClientId);
+	CTeeRenderInfo TeeRenderInfoForEvent(const CManagedTeeRenderInfo &Info);
 	bool ApplyFrozenSkin(CTeeRenderInfo &RenderInfo, bool Frozen);
 
 	void EnsureAudioDefaultPack();

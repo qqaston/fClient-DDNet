@@ -23,6 +23,7 @@ public:
 	~CMap() override;
 
 	int GetDataSize(int Index) const override;
+	bool IsDataLoaded(int Index) const override { return m_DataFile.IsDataLoaded(Index); } // bestclient
 	void *GetData(int Index) override;
 	void *GetDataSwapped(int Index) override;
 	const char *GetDataString(int Index) override;
@@ -54,8 +55,9 @@ private:
 	static bool ExtractTiles(class CTile *pDest, size_t DestSize, const class CTile *pSrc, size_t SrcSize);
 	bool UpgradeAndValidateTilesLayerItem(CDataFileReader &NewDataFile, int GroupIndex, int LayerIndex,
 		CMapItemLayerTilemap_v2 *pLayerTilemapBase, int LayerItemIndex, size_t LayerItemSize);
+	// bestclient
 	bool ValidateAndUnpackTilesLayerData(CDataFileReader &NewDataFile, int GroupIndex, int LayerIndex, const CMapItemLayerTilemap *pLayerTilemap,
-		const CMapItemLayerTilemap &GameLayer, std::set<int> &UsedDataIndices);
+		const CMapItemLayerTilemap &GameLayer, std::set<int> &UsedDataIndices, size_t &RemainingTileBytes); // bestclient
 };
 
 #endif

@@ -121,11 +121,11 @@ private:
 	void PollMapDatabase();
 	void ParseMapDatabase(const char *pJson, unsigned Length);
 	bool DifficultyText(char *pText, int TextSize, ColorRGBA *pColor) const;
-	bool FindLocalMap(const CServerInfo *pInfo);
+	int FindLocalMap(const CServerInfo *pInfo);
 	bool StartDownload(const CServerInfo *pInfo);
 	bool FindLocalMapByName(const char *pMapName);
 	bool StartDownloadByName(const char *pMapName);
-	bool LoadMap();
+	bool LoadMap(int StorageType);
 	bool BuildUrl(char *pUrl, int UrlSize, const CServerInfo *pInfo) const;
 	const char *StatusText() const;
 	static void FormatKey(char *pKey, int KeySize, const CServerInfo *pInfo);

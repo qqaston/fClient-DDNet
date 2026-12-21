@@ -290,6 +290,7 @@ public:
 	// TODO: Refactor: should redo this a bit i think, too many virtual calls
 	virtual int SnapNumItems(int SnapId) const = 0;
 	virtual const void *SnapFindItem(int SnapId, int Type, int Id) const = 0;
+	virtual const void *SnapFindCurrentItem(int Conn, int Type, int Id) const = 0; // bestclient
 	virtual CSnapItem SnapGetItem(int SnapId, int Index) const = 0;
 
 	virtual void SnapSetStaticsize(int ItemType, int Size) = 0;
@@ -422,6 +423,7 @@ public:
 	virtual void OnRender() = 0;
 	virtual void OnUpdate() = 0;
 	virtual void OnStateChange(int NewState, int OldState) = 0;
+	virtual void OnMapLoaded() = 0; // bestclient
 	virtual void OnConnected() = 0;
 	virtual void OnMessage(int MsgId, CUnpacker *pUnpacker, int Conn, bool Dummy) = 0;
 	virtual void OnPredict() = 0;
@@ -447,6 +449,7 @@ public:
 	virtual bool CanDisplayWarning() const = 0;
 	// bestclient
 	virtual const char *LocalPlayerSkinName() const = 0;
+	virtual bool IsSnapshotMapReady() const = 0;
 	// bestclient
 	virtual void RenderShutdownMessage() = 0;
 

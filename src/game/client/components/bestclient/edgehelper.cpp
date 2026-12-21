@@ -138,7 +138,7 @@ void CEdgeHelper::RenderEdgeHelper(bool ForcePreview)
 		m_PosX = 53;
 	else
 	{
-		const int ClientId = GameClient()->m_Snap.m_SpecInfo.m_Active ? GameClient()->m_Snap.m_SpecInfo.m_SpectatorId : GameClient()->m_Snap.m_LocalClientId;
+		const int ClientId = GameClient()->ViewSpecInfo().m_Active ? GameClient()->ViewSpecInfo().m_SpectatorId : GameClient()->m_Snap.m_LocalClientId;
 		m_PosX = GetPositionEdgeHelper(ClientId, g_Config.m_ClDummy);
 	}
 
@@ -159,14 +159,16 @@ int CEdgeHelper::GetPositionEdgeHelper(int ClientId, int Conn) const
 	{
 		Position = GameClient()->m_Camera.m_Center.x / 32.0f;
 	}
+	else if(GameClient()->m_FastPractice.IsPracticeParticipant(ClientId))
+		Position = GameClient()->m_aClients[ClientId].m_RenderPos.x / 32.0f;
 	else if(ClientId >= 0 && ClientId < MAX_CLIENTS && GameClient()->m_aClients[ClientId].m_SpecCharPresent)
 	{
 		Position = GameClient()->m_aClients[ClientId].m_SpecChar.x / 32.0f;
 	}
-	else if(ClientId >= 0 && ClientId < MAX_CLIENTS && GameClient()->m_Snap.m_aCharacters[ClientId].m_Active)
+	else if(ClientId >= 0 && ClientId < MAX_CLIENTS && GameClient()->ViewCharacter(ClientId).m_Active)
 	{
-		const CNetObj_Character *pPrevChar = &GameClient()->m_Snap.m_aCharacters[ClientId].m_Prev;
-		const CNetObj_Character *pCurChar = &GameClient()->m_Snap.m_aCharacters[ClientId].m_Cur;
+		const CNetObj_Character *pPrevChar = &GameClient()->ViewCharacter(ClientId).m_Prev;
+		const CNetObj_Character *pCurChar = &GameClient()->ViewCharacter(ClientId).m_Cur;
 		const float IntraTick = Client()->IntraGameTick(Conn);
 		Position = mix(vec2(pPrevChar->m_X, pPrevChar->m_Y), vec2(pCurChar->m_X, pCurChar->m_Y), IntraTick).x / 32.0f;
 	}
@@ -190,8 +192,12 @@ void CEdgeHelper::RenderEdgeHelperEdgeInfo(CUIRect *pBase, float Scale)
 	RightZone.VSplitLeft(ActionSpacing + 2.0f * Scale, nullptr, &RightZone);
 	LeftZone.Margin(SEdgeHelperProperties::ms_ItemSpacing * Scale, &LeftZone);
 	RightZone.Margin(SEdgeHelperProperties::ms_ItemSpacing * Scale, &RightZone);
-	LeftZone.Draw(m_PosX >= 44 ? color_cast<ColorRGBA>(ColorHSLA(g_Config.m_RiEdgeInfoColorFreeze)) : m_PosX >= 28 ? color_cast<ColorRGBA>(ColorHSLA(g_Config.m_RiEdgeInfoColorSafe)) : color_cast<ColorRGBA>(ColorHSLA(g_Config.m_RiEdgeInfoColorKill)), IGraphics::CORNER_ALL, SEdgeHelperProperties::ms_Rounding * Scale);
-	RightZone.Draw(m_PosX <= 53 ? color_cast<ColorRGBA>(ColorHSLA(g_Config.m_RiEdgeInfoColorFreeze)) : m_PosX <= 69 ? color_cast<ColorRGBA>(ColorHSLA(g_Config.m_RiEdgeInfoColorSafe)) : color_cast<ColorRGBA>(ColorHSLA(g_Config.m_RiEdgeInfoColorKill)), IGraphics::CORNER_ALL, SEdgeHelperProperties::ms_Rounding * Scale);
+	LeftZone.Draw(m_PosX >= 44 ? color_cast<ColorRGBA>(ColorHSLA(g_Config.m_RiEdgeInfoColorFreeze)) : m_PosX >= 28 ? color_cast<ColorRGBA>(ColorHSLA(g_Config.m_RiEdgeInfoColorSafe)) :
+															 color_cast<ColorRGBA>(ColorHSLA(g_Config.m_RiEdgeInfoColorKill)),
+		IGraphics::CORNER_ALL, SEdgeHelperProperties::ms_Rounding * Scale);
+	RightZone.Draw(m_PosX <= 53 ? color_cast<ColorRGBA>(ColorHSLA(g_Config.m_RiEdgeInfoColorFreeze)) : m_PosX <= 69 ? color_cast<ColorRGBA>(ColorHSLA(g_Config.m_RiEdgeInfoColorSafe)) :
+															  color_cast<ColorRGBA>(ColorHSLA(g_Config.m_RiEdgeInfoColorKill)),
+		IGraphics::CORNER_ALL, SEdgeHelperProperties::ms_Rounding * Scale);
 	CenterZone.VSplitLeft(SEdgeHelperProperties::ms_WallWidth * Scale + ActionSpacing, &LeftZone, &CenterZone);
 	CenterZone.VSplitRight(SEdgeHelperProperties::ms_WallWidth * Scale + ActionSpacing, &CenterZone, &RightZone);
 	LeftZone.VSplitRight(ActionSpacing - 3.0f * Scale, &LeftZone, nullptr);
@@ -266,7 +272,7 @@ void CEdgeHelper::RenderEdgeHelperJumpInfo(CUIRect *pBase, float Scale)
 	CenterZone.VSplitLeft(CenterValueWidth, &CenterZone, &RightZone);
 	RightZone.VSplitLeft(SeparatorWidth, &RightSeparator, &RightZone);
 
-	const auto CurIt = std::lower_bound(s_aEdgeInfoJumpPositions.begin(), s_aEdgeInfoJumpPositions.end(), m_PosX);
+	const decltype(s_aEdgeInfoJumpPositions)::const_iterator CurIt = std::lower_bound(s_aEdgeInfoJumpPositions.begin(), s_aEdgeInfoJumpPositions.end(), m_PosX);
 	const int Upper = CurIt == s_aEdgeInfoJumpPositions.end() ? std::numeric_limits<int>::max() : *CurIt;
 	const int Lower = CurIt == s_aEdgeInfoJumpPositions.begin() ? std::numeric_limits<int>::min() : *std::prev(CurIt);
 	const bool AtJump = CurIt != s_aEdgeInfoJumpPositions.end() && *CurIt == m_PosX;

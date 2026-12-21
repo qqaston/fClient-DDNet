@@ -24,8 +24,8 @@ namespace
 
 	float Noise(float Seed)
 	{
-		const float x = std::sin(Seed * 12.9898f + 78.233f) * 43758.5453f;
-		return x - std::floor(x);
+		const float X = std::sin(Seed * 12.9898f + 78.233f) * 43758.5453f;
+		return X - std::floor(X);
 	}
 }
 
@@ -209,11 +209,11 @@ void CFgfIceWard::DrawStrands(int ClientId, vec2 TeePos, float Alpha, ColorRGBA 
 		float aWidths[s_Points];
 		for(int k = 0; k < s_Points; k++)
 		{
-			const float u = k / (float)(s_Points - 1);
-			const float Curve = std::sin(u * pi) * Bow;
-			const float Whip = std::sin(u * 5.0f - Ward.m_Phase * 3.0f + Strand.m_Seed) * 2.5f * u * Strength;
-			aPoints[k] = Strand.m_Root + Along * (Stop * u) + Side * (Curve + Whip);
-			aWidths[k] = mix(3.4f, 0.4f, u) * mix(0.5f, 1.3f, Strength);
+			const float U = k / (float)(s_Points - 1);
+			const float Curve = std::sin(U * pi) * Bow;
+			const float Whip = std::sin(U * 5.0f - Ward.m_Phase * 3.0f + Strand.m_Seed) * 2.5f * U * Strength;
+			aPoints[k] = Strand.m_Root + Along * (Stop * U) + Side * (Curve + Whip);
+			aWidths[k] = mix(3.4f, 0.4f, U) * mix(0.5f, 1.3f, Strength);
 		}
 		int Num = s_Points;
 		for(int k = 1; k < s_Points; k++)
@@ -253,11 +253,11 @@ void CFgfIceWard::DrawShield(int ClientId, vec2 TeePos, float Alpha, ColorRGBA C
 	float aWidths[s_Points];
 	for(int k = 0; k < s_Points; k++)
 	{
-		const float u = k / (float)(s_Points - 1);
-		const float Angle = Center + (u - 0.5f) * 2.0f * Arc;
-		const float Ripple = 1.0f + 0.06f * std::sin(u * 9.0f - Ward.m_Phase * 4.0f);
+		const float U = k / (float)(s_Points - 1);
+		const float Angle = Center + (U - 0.5f) * 2.0f * Arc;
+		const float Ripple = 1.0f + 0.06f * std::sin(U * 9.0f - Ward.m_Phase * 4.0f);
 		aPoints[k] = TeePos + direction(Angle) * Radius * Ripple;
-		aWidths[k] = std::sin(u * pi) * mix(1.2f, 3.4f, Ward.m_Level);
+		aWidths[k] = std::sin(U * pi) * mix(1.2f, 3.4f, Ward.m_Level);
 	}
 	FgfGlow::DrawStrip(Graphics(), aPoints, aWidths, s_Points, Color.WithAlpha(0.45f * Ward.m_Level * Alpha));
 }
@@ -287,7 +287,7 @@ void CFgfIceWard::OnRender()
 	for(int i = 0; i < MAX_CLIENTS; i++)
 	{
 		CWard &Ward = m_aWards[i];
-		const CGameClient::CSnapState::CCharacterInfo &Character = GameClient()->m_Snap.m_aCharacters[i];
+		const CGameClient::CSnapState::CCharacterInfo &Character = GameClient()->ViewCharacter(i);
 		if(!BcIsOwnTee(GameClient(), i) || !Character.m_Active)
 		{
 			m_aNumStrands[i] = 0;
@@ -295,8 +295,10 @@ void CFgfIceWard::OnRender()
 			continue;
 		}
 
-		const bool Frozen = (Character.m_HasExtendedData && Character.m_ExtendedData.m_FreezeEnd != 0) ||
-				    (GameClient()->m_aClients[i].m_RenderInfo.m_TeeRenderFlags & TEE_EFFECT_FROZEN) != 0;
+		const bool Frozen = GameClient()->m_FastPractice.IsPracticeParticipant(i) ?
+					    GameClient()->ViewFrozen(i) || GameClient()->m_aClients[i].m_Predicted.m_LiveFrozen :
+					    (Character.m_HasExtendedData && Character.m_ExtendedData.m_FreezeEnd != 0) ||
+						    (GameClient()->m_aClients[i].m_RenderInfo.m_TeeRenderFlags & TEE_EFFECT_FROZEN) != 0;
 
 		const vec2 Pos = GameClient()->m_aClients[i].m_RenderPos;
 		float Strongest = 0.0f;

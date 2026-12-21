@@ -1,15 +1,17 @@
-#ifndef GAME_EDITOR_MULTIMAPPING_SESSION_H
-#define GAME_EDITOR_MULTIMAPPING_SESSION_H
+#ifndef GAME_EDITOR_MULTIMAPPING_MULTIMAPPING_SESSION_H
+#define GAME_EDITOR_MULTIMAPPING_MULTIMAPPING_SESSION_H
 
-#include <game/editor/component.h>
-#include <game/editor/multimapping/multimapping_protocol.h>
-#include <game/client/ui.h>
-#include <game/mapitems.h>
 #include <base/net.h>
 #include <base/system.h>
+
+#include <game/client/ui.h>
+#include <game/editor/component.h>
+#include <game/editor/multimapping/multimapping_protocol.h>
+#include <game/mapitems.h>
+
+#include <deque>
 #include <map>
 #include <memory>
-#include <deque>
 #include <utility>
 #include <vector>
 
@@ -161,7 +163,10 @@ public:
 	bool m_LocalTestingActive = false;
 
 	// status log вЂ” up to 4 recent entries shown in menubar
-	struct SLogEntry { char m_aText[128]; };
+	struct SLogEntry
+	{
+		char m_aText[128];
+	};
 	static const int LOG_CAPACITY = 4;
 	SLogEntry m_aLog[LOG_CAPACITY] = {};
 	int m_LogCount = 0;
@@ -175,7 +180,7 @@ public:
 	// ping/pong RTT measurement — sent every ~2s while STATE_LIVE
 	int64_t m_LastPingSentTime = 0;
 	int64_t m_LastPingTime = 0;
-	int m_PingMs = -1;                    // -1 = no measurement yet
+	int m_PingMs = -1; // -1 = no measurement yet
 
 	uint64_t m_Revision = 0;
 	uint64_t m_LastRemoteRevision = 0;
@@ -202,12 +207,15 @@ public:
 	int m_MapSendOffset = 0;
 	bool m_MapSendActive = false;
 
-
 	// layer index cache вЂ” maps CLayer pointer to (GroupIdx, LayerIdx)
 	// invalidated by NotifyAddLayer/NotifyDelLayer/NotifyAddGroup/NotifyDelGroup
 	mutable std::map<const void *, std::pair<int, int>> m_LayerIndexCache;
 	mutable bool m_LayerCacheValid = false;
-	void InvalidateLayerCache() { m_LayerCacheValid = false; m_LayerIndexCache.clear(); }
+	void InvalidateLayerCache()
+	{
+		m_LayerCacheValid = false;
+		m_LayerIndexCache.clear();
+	}
 
 	// map transfer вЂ” receiver side
 	bool m_MapTransferActive = false;
@@ -221,7 +229,7 @@ public:
 	void Connect(const char *pRoomCode, bool Create);
 	void Disconnect();
 	void OpenSocket();
-	void CloseSocket();
+	void CloseSocket(bool PreserveEdits = false);
 	void DrainSendBuf();
 	bool DrainQueue(std::vector<uint8_t> &vBuf, int &Offset, int &FrameEnd);
 	void SendFrame(const std::vector<uint8_t> &vPayload);
@@ -232,8 +240,8 @@ public:
 	void FlushEdits();
 	void QueueFrame(const std::vector<uint8_t> &vPayload);
 	std::vector<uint8_t> m_vQuadBatch;
-	void Fail(const char *pReason);
-	void ApplyTiles(MultiMappingProtocol::CPacketReader &Reader);
+	void Fail(const char *pReason, bool PreserveEdits = false);
+	void ApplyTiles(MultiMappingProtocol::CPacketReader &Reader, std::span<const uint8_t> Edit);
 	void SendStructAddGroup(int InsertIdx);
 	void SendStructDelGroup(int GroupIdx);
 	void SendStructAddLayer(int GroupIdx, int LayerIdx, int LayerType, const char *pName, int SubType = 0);
@@ -293,10 +301,10 @@ private:
 	bool m_EndHistory = false;
 	bool m_RemoteEvent = false;
 	void RunHistory();
-	void InvalidateHistory(const uint8_t *pData);
+	void InvalidateHistory(std::span<const uint8_t> Edit);
 	void UpdateEnvelopeCache(int Index, int Other, bool Move);
 	void ExcludeTiles(CLayerTiles *pLayer, int X, int Y, int Count);
 	void TriggerEnvelopeResync();
 };
 
-#endif // GAME_EDITOR_MULTIMAPPING_SESSION_H
+#endif // GAME_EDITOR_MULTIMAPPING_MULTIMAPPING_SESSION_H

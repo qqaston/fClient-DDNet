@@ -2,8 +2,6 @@
 /* If you are missing that file, acquire a complete release at teeworlds.com.                */
 #include "menus_start.h"
 
-#include <algorithm>
-
 #include <engine/client/updater.h>
 #include <engine/font_icons.h>
 #include <engine/graphics.h>
@@ -13,6 +11,8 @@
 #include <engine/textrender.h>
 
 #include <generated/client_data.h>
+
+#include <algorithm>
 
 // bestclient
 #include <game/client/bc_menu_badges.h>
@@ -79,17 +79,7 @@ void CMenusStart::RenderStartMenu(CUIRect MainView)
 	static CButtonContainer s_TryLightButton;
 	if(GameClient()->m_Menus.DoButton_Menu(&s_TryLightButton, BcLocalize("Try Light"), 0, &Button, BUTTONFLAG_LEFT, nullptr, IGraphics::CORNER_ALL, 5.0f, 0.0f, ColorRGBA(0.0f, 0.0f, 0.0f, 0.25f)))
 		Client()->ViewLink("https://github.com/qqaston/fClient-DDNet");
-	{
-		BcMenuBadges::SBadge CornerNew = BcMenuBadges::New;
-		CornerNew.m_FontSize = 8.0f;
-		CornerNew.m_Rounding = 3.0f;
-		CUIRect NewBadge;
-		NewBadge.h = 11.0f;
-		NewBadge.w = TextRender()->TextWidth(CornerNew.m_FontSize, CornerNew.m_pText) + 8.0f;
-		NewBadge.x = Button.x + Button.w - NewBadge.w + 2.0f;
-		NewBadge.y = Button.y - 4.0f;
-		BcMenuBadges::DrawAt(Graphics(), Ui(), TextRender(), NewBadge, CornerNew);
-	}
+	BcMenuBadges::DrawCornerNew(Graphics(), Ui(), TextRender(), Button);
 	// bestclient
 
 	constexpr float LogoW = 360.0f;
@@ -120,9 +110,9 @@ void CMenusStart::RenderStartMenu(CUIRect MainView)
 	CUIRect aMenuButtons[MenuButtonCount];
 	{
 		float Y = BlockStartY + LogoH + LogoGap;
-		for(int i = 0; i < MenuButtonCount; ++i)
+		for(CUIRect &MenuButton : aMenuButtons)
 		{
-			aMenuButtons[i] = {Menu.x, Y, Menu.w, ButtonH};
+			MenuButton = {Menu.x, Y, Menu.w, ButtonH};
 			Y += ButtonH + ButtonGap;
 		}
 	}
@@ -140,6 +130,9 @@ void CMenusStart::RenderStartMenu(CUIRect MainView)
 		static CButtonContainer s_PlayButton;
 		if((GameClient()->m_Menus.DoButton_MenuEx(&s_PlayButton, Localize("Play", "Start menu"), 0, &ScaledButton, BUTTONFLAG_LEFT, g_Config.m_ClShowStartMenuImages ? "play_game" : nullptr, IGraphics::CORNER_ALL, Rounding, 0.5f, ColorRGBA(0.0f, 0.0f, 0.0f, 0.25f), true) || Ui()->ConsumeHotkey(CUi::HOTKEY_ENTER) || CheckHotKey(KEY_P)))
 			NewPage = g_Config.m_UiPage >= CMenus::PAGE_INTERNET && g_Config.m_UiPage <= CMenus::PAGE_FAVORITE_COMMUNITY_5 ? g_Config.m_UiPage : CMenus::PAGE_INTERNET;
+		// bestclient
+		GameClient()->m_BestClient.RenderSeasonalButtonSnow(ScaledButton);
+		// bestclient
 	}
 
 	{

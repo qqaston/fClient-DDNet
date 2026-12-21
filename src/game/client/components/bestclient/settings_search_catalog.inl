@@ -1,3 +1,6 @@
+	{"Client-side skin", SETTINGS_NAV_LEAF_TEE, "Tee", &g_Config.m_BcPlayerClientSideSkin, nullptr},
+	{"Training", SETTINGS_NAV_LEAF_BC_TRAINING, "Training", &g_Config.m_UiSettingsPage, nullptr},
+
 	{"Enchantment", SETTINGS_NAV_LEAF_BC_VISUALS, "Visuals", &g_Config.m_BcEnchantment, nullptr},
 	{"Enable enchantment", SETTINGS_NAV_LEAF_BC_VISUALS, "Enchantment", &g_Config.m_BcEnchantment, nullptr},
 	{"Skins", SETTINGS_NAV_LEAF_BC_VISUALS, "Enchantment", &g_Config.m_BcEnchantment, nullptr},
@@ -47,11 +50,6 @@
 	{"Corner rounding", SETTINGS_NAV_LEAF_BC_VISUALS, "Chat Bubbles", &g_Config.m_BcChatBubbleRounding, &g_Config.m_BcChatBubbles},
 	{"Custom colors", SETTINGS_NAV_LEAF_BC_VISUALS, "Chat Bubbles", &g_Config.m_BcChatBubbleCustomColors, &g_Config.m_BcChatBubbles},
 
-	{"Chat Media", SETTINGS_NAV_LEAF_BC_VISUALS, "Visuals", &g_Config.m_BcChatMediaPreview, nullptr},
-	{"Show photos in chat media", SETTINGS_NAV_LEAF_BC_VISUALS, "Chat Media", &g_Config.m_BcChatMediaPhotos, &g_Config.m_BcChatMediaPreview},
-	{"Show GIFs in chat media", SETTINGS_NAV_LEAF_BC_VISUALS, "Chat Media", &g_Config.m_BcChatMediaGifs, &g_Config.m_BcChatMediaPreview},
-	{"Content filtering", SETTINGS_NAV_LEAF_BC_VISUALS, "Chat Media", &g_Config.m_BcChatMediaContentFilter, &g_Config.m_BcChatMediaPreview},
-	{"Media preview width", SETTINGS_NAV_LEAF_BC_VISUALS, "Chat Media", &g_Config.m_BcChatMediaPreviewMaxWidth, &g_Config.m_BcChatMediaPreview},
 
 	{"Gradient", SETTINGS_NAV_LEAF_BC_VISUALS, "Visuals", &g_Config.m_BcNameplateGradient, nullptr},
 	{"Gradient clans", SETTINGS_NAV_LEAF_BC_VISUALS, "Gradient", &g_Config.m_BcNameplateGradientClan, nullptr},
@@ -182,6 +180,7 @@
 	{"Media scale", SETTINGS_NAV_LEAF_BC_VISUALS, "Animated Skin", &ANIMATED_SKIN_SCALE, &g_Config.m_BcAnimatedSkin},
 	{"Outline width", SETTINGS_NAV_LEAF_BC_VISUALS, "Animated Skin", &ANIMATED_SKIN_OUTLINE, &g_Config.m_BcAnimatedSkin},
 	{"Show eyes", SETTINGS_NAV_LEAF_BC_VISUALS, "Animated Skin", &ANIMATED_SKIN_EYES, &g_Config.m_BcAnimatedSkin},
+	{"Skip MotD", SETTINGS_NAV_LEAF_BC_VISUALS, "Visuals QoL", &g_Config.m_BcSkipMotd, nullptr},
 	{"Map preview in server list", SETTINGS_NAV_LEAF_BC_VISUALS, "Visuals QoL", &g_Config.m_BcServerMapPreview, nullptr},
 	{"Show coordinates above tees", SETTINGS_NAV_LEAF_BC_VISUALS, "Visuals QoL", &g_Config.m_BcShowTeeCoords, nullptr},
 	{"Show real hitbox", SETTINGS_NAV_LEAF_BC_VISUALS, "Visuals QoL", &g_Config.m_BcShowRealHitbox, nullptr},
@@ -208,6 +207,7 @@
 	{"Better font", SETTINGS_NAV_LEAF_BC_VISUALS, "Better UI", &g_Config.m_BcMenuUiBetterFont, &g_Config.m_BcMenuUiStyle},
 
 	{"UI Themes", SETTINGS_NAV_LEAF_BC_VISUALS, "UI Themes", &g_Config.m_BcUiThemes, nullptr},
+	{"Seasonal decorations", SETTINGS_NAV_LEAF_BC_VISUALS, "UI Themes", &g_Config.m_BcSeasonalDecorations, nullptr},
 	{"Export", SETTINGS_NAV_LEAF_BC_VISUALS, "UI Themes", &g_Config.m_BcUiThemes, &g_Config.m_BcUiThemes},
 	{"Import", SETTINGS_NAV_LEAF_BC_VISUALS, "UI Themes", &g_Config.m_BcUiThemes, &g_Config.m_BcUiThemes},
 	{"Enable colorable background", SETTINGS_NAV_LEAF_BC_VISUALS, "UI Themes", &g_Config.m_BcCustomUiBackground, &g_Config.m_BcUiThemes},

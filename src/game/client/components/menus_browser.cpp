@@ -19,6 +19,7 @@
 
 // bestclient
 #include <base/net.h>
+
 #include <game/client/components/bestclient/bestclient.h>
 // bestclient
 
@@ -580,9 +581,8 @@ void CMenus::RenderServerbrowserServerList(CUIRect View, bool &WasListboxItemAct
 					const bool HasDeveloperPlayers = pItem->m_HasBestClientDeveloperPlayers;
 					const int NumRegularBestClientPlayers = std::max(0, pItem->m_NumBestClientPlayers - pItem->m_NumBestClientDeveloperPlayers);
 					const bool OnlyDevelopers = HasDeveloperPlayers && NumRegularBestClientPlayers == 0;
-					const bool AllLight = pItem->m_NumBestClientPlayers > 0 && pItem->m_NumBestClientLightPlayers == pItem->m_NumBestClientPlayers;
-					const CUIRect Icon = CenterSquareIcon(Button, 2.0f);
-					BestClientRenderIndicatorIcon(Graphics(), Icon, OnlyDevelopers, false, !OnlyDevelopers && AllLight, ColorRGBA(1.0f, 1.0f, 1.0f, 1.0f));
+					const CUIRect Icon = CenterSquareIcon(Button, 2.0f); // bestclient
+					BestClientRenderIndicatorImage(Graphics(), Icon, CClientIndicator::ServerIndicatorImage(*pItem)); // bestclient
 
 					const int CounterValue = OnlyDevelopers ? pItem->m_NumBestClientDeveloperPlayers : NumRegularBestClientPlayers;
 					if(CounterValue > 1)
@@ -1748,7 +1748,7 @@ void CMenus::RenderServerbrowserBestClient(CUIRect View)
 		std::vector<std::pair<std::string, std::vector<SVersionEntry>>> vGrouped;
 		vGrouped.reserve(Grouped.size());
 		for(auto &Group : Grouped)
-			vGrouped.emplace_back(std::move(Group.first), std::move(Group.second));
+			vGrouped.emplace_back(Group.first, std::move(Group.second));
 
 		std::sort(vGrouped.begin(), vGrouped.end(), [](const auto &A, const auto &B) {
 			if(A.first == "under" || B.first == "under")
@@ -1856,9 +1856,9 @@ void CMenus::RenderServerbrowserBestClient(CUIRect View)
 	s_ListBox.SetScrollbarMargin(5.0f);
 	s_ListBox.DoStart(26.0f, (int)vBestClientIndexes.size(), 1, 1, -1, &View, false, IGraphics::CORNER_NONE, true);
 
-	for(size_t i = 0; i < vBestClientIndexes.size(); ++i)
+	for(const int Index : vBestClientIndexes)
 	{
-		const CServerInfo::CClient &Client = pSelectedServer->m_vClients[vBestClientIndexes[i]];
+		const CServerInfo::CClient &Client = pSelectedServer->m_vClients[Index];
 		const CListboxItem Item = s_ListBox.DoNextItem(&Client);
 		if(!Item.m_Visible)
 			continue;
@@ -1911,7 +1911,7 @@ void CMenus::RenderServerbrowserBestClient(CUIRect View)
 		BestClientIcon.h = BestClientIconSize;
 		BestClientIcon.x = std::min(NameCursor.m_X + BestClientIconSpacing, Name.x + Name.w - BestClientIcon.w);
 		BestClientIcon.y = Name.y + (Name.h - BestClientIcon.h) / 2.0f;
-		BestClientRenderIndicatorIcon(Graphics(), BestClientIcon, Client.m_BestClientDeveloper, Client.m_BestClientFake, Client.m_BestClientLight, ColorRGBA(1.0f, 1.0f, 1.0f, 1.0f));
+		BestClientRenderIndicatorImage(Graphics(), BestClientIcon, CClientIndicator::BrowserPlayerIndicatorImage(Client)); // bestclient
 		Ui()->DoLabel(&Clan, Client.m_aClan, FontSize - 2.0f, TEXTALIGN_ML);
 	}
 
@@ -2252,7 +2252,7 @@ void CMenus::RenderServerbrowserFriends(CUIRect View)
 			TextRender()->TextColor(TextRender()->DefaultTextColor());
 			TextRender()->SetFontPreset(EFontPreset::DEFAULT_FONT);
 			str_format(aBuf, sizeof(aBuf), "%s entries (%d)", pWarType->m_aWarName, EntryCount);
-			aBuf[0] = (char)str_uppercase(aBuf[0]);
+			aBuf[0] = str_uppercase(aBuf[0]);
 			TextRender()->TextColor(pWarType->m_Color);
 			Ui()->DoLabel(&GroupLabel, aBuf, FontSize, TEXTALIGN_ML);
 			TextRender()->TextColor(TextRender()->DefaultTextColor());
@@ -2272,7 +2272,7 @@ void CMenus::RenderServerbrowserFriends(CUIRect View)
 						return str_comp_nocase(pLeftName, pRightName) < 0;
 					});
 				}
-				for(size_t EntryIndex = 0; EntryIndex < vEntries.size(); ++EntryIndex)
+				for(const SWarBrowserEntry &WarItem : vEntries)
 				{
 					{
 						CUIRect Space;
@@ -2280,7 +2280,6 @@ void CMenus::RenderServerbrowserFriends(CUIRect View)
 						s_ScrollRegion.AddRect(Space);
 					}
 
-					const SWarBrowserEntry &WarItem = vEntries[EntryIndex];
 					const bool HasServerInfo = WarItem.m_pServerInfo != nullptr && WarItem.m_pClientInfo != nullptr;
 					if(!HasServerInfo)
 						continue;

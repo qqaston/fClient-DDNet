@@ -78,15 +78,19 @@ void CMenuBackground::OnInterfacesInit(CGameClient *pClient)
 	m_Camera.OnInterfacesInit(pClient);
 }
 
+// bestclient
 void CMenuBackground::OnInit()
+// bestclient
 {
 	m_pBackgroundMap = CreateMap();
 	m_pMap = m_pBackgroundMap.get();
 
 	m_IsInit = true;
 
+	// bestclient
 	if(g_Config.m_ClMenuMap[0] != '\0')
 		LoadMenuBackground();
+	// bestclient
 
 	m_Camera.m_ZoomSet = false;
 	m_Camera.m_ZoomSmoothingTarget = 0;
@@ -165,7 +169,9 @@ int CMenuBackground::ThemeScan(const char *pName, int IsDir, int DirType, void *
 	return 0;
 }
 
+// bestclient
 void CMenuBackground::LoadMenuBackground(bool HasDayHint, bool HasNightHint)
+// bestclient
 {
 	if(!m_IsInit)
 		return;
@@ -180,13 +186,14 @@ void CMenuBackground::LoadMenuBackground(bool HasDayHint, bool HasNightHint)
 
 	ResetPositions();
 
-	str_copy(m_aMapName, g_Config.m_ClMenuMap);
+	// bestclient
+	const char *pMenuMap = g_Config.m_ClMenuMap;
+	str_copy(m_aMapName, pMenuMap);
 
-	if(g_Config.m_ClMenuMap[0] != '\0')
+	if(pMenuMap[0] != '\0')
 	{
 		m_Loading = true;
-
-		const char *pMenuMap = g_Config.m_ClMenuMap;
+		// bestclient
 		if(str_comp(pMenuMap, "auto") == 0)
 		{
 			const ETimeSeason Season = time_season();

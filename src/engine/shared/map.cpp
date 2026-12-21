@@ -100,6 +100,29 @@ bool CMap::Load(const char *pFullName, IStorage *pStorage, const char *pPath, in
 		return false;
 	}
 
+	// bestclient
+	int EnvelopeStart, EnvelopeNum;
+	NewDataFile.GetType(MAPITEMTYPE_ENVELOPE, &EnvelopeStart, &EnvelopeNum);
+	for(int i = EnvelopeStart; i < EnvelopeStart + EnvelopeNum; ++i)
+	{
+		const auto *pEnvelope = static_cast<const CMapItemEnvelope *>(NewDataFile.GetItem(i));
+		const size_t Size = NewDataFile.GetItemSize(i);
+		constexpr size_t UnnamedSize = sizeof(CMapItemEnvelope_v1) - sizeof(CMapItemEnvelope_v1::m_aName) + sizeof(int);
+		if(Size == UnnamedSize && pEnvelope->m_Version == 1 && pEnvelope->m_aName[0] == -1)
+		{
+			CMapItemEnvelope_v1 Unnamed{};
+			mem_copy(&Unnamed, pEnvelope, UnnamedSize);
+			if(!NewDataFile.OverrideItemData(i, &Unnamed, sizeof(Unnamed)))
+				return false;
+			continue;
+		}
+		if(Size < sizeof(CMapItemEnvelope_v1) || (pEnvelope->m_Version >= 2 && Size < sizeof(CMapItemEnvelope)))
+		{
+			log_error("map/load", "Truncated envelope %d.", i - EnvelopeStart);
+			return false;
+		}
+	} // bestclient
+
 	int GroupsStart, GroupsNum, LayersStart, LayersNum;
 	NewDataFile.GetType(MAPITEMTYPE_GROUP, &GroupsStart, &GroupsNum);
 	NewDataFile.GetType(MAPITEMTYPE_LAYER, &LayersStart, &LayersNum);
@@ -107,6 +130,9 @@ bool CMap::Load(const char *pFullName, IStorage *pStorage, const char *pPath, in
 	// Replace map items for old versions with items compatible with latest version to avoid version checks when using the map items.
 	// Ensure that we have a game layer and game group.
 	const CMapItemLayerTilemap *pGameLayer = nullptr;
+	// bestclient
+	size_t RemainingQuadBytes = 256 * 1024 * 1024;
+	// bestclient
 	std::set<int> UsedLayerItemIndices;
 	for(int GroupIndex = 0; GroupIndex < GroupsNum; GroupIndex++)
 	{
@@ -117,6 +143,15 @@ bool CMap::Load(const char *pFullName, IStorage *pStorage, const char *pPath, in
 			return false;
 		}
 		const CMapItemGroup *pGroup = static_cast<CMapItemGroup *>(NewDataFile.GetItem(GroupsStart + GroupIndex));
+		// bestclient
+		constexpr size_t GroupSizeV2 = sizeof(CMapItemGroup) - sizeof(CMapItemGroup::m_aName);
+		if(!in_range(pGroup->m_Version, 1, 3) ||
+			(pGroup->m_Version >= 2 && GroupItemSize < GroupSizeV2) ||
+			(pGroup->m_Version == 3 && GroupItemSize < sizeof(CMapItemGroup)))
+		{
+			log_error("map/load", "Invalid group %d (version %d, size %" PRIzu ").", GroupIndex, pGroup->m_Version, GroupItemSize);
+			return false;
+		} // bestclient
 		if(pGroup->m_StartLayer < 0 || pGroup->m_NumLayers < 0 ||
 			(int64_t)pGroup->m_StartLayer + pGroup->m_NumLayers > LayersNum)
 		{
@@ -147,6 +182,21 @@ bool CMap::Load(const char *pFullName, IStorage *pStorage, const char *pPath, in
 				pLayer->m_Version = 0;
 			}
 
+			// bestclient
+			if(pLayer->m_Type == LAYERTYPE_QUADS)
+			{
+				const auto *pQuads = reinterpret_cast<const CMapItemLayerQuads *>(pLayer);
+				if(LayerItemSize < sizeof(*pQuads) - sizeof(pQuads->m_aName) ||
+					(pQuads->m_Version >= 2 && LayerItemSize < sizeof(*pQuads)) ||
+					pQuads->m_NumQuads < 0 || (size_t)pQuads->m_NumQuads > RemainingQuadBytes / sizeof(CQuad) ||
+					pQuads->m_NumQuads > NewDataFile.GetDataSize(pQuads->m_Data) / (int)sizeof(CQuad))
+				{
+					log_error("map/load", "Invalid quad layer %d in group %d.", LayerIndex, GroupIndex);
+					return false;
+				}
+				RemainingQuadBytes -= pQuads->m_NumQuads * sizeof(CQuad);
+			}
+			// bestclient
 			if(pLayer->m_Type == LAYERTYPE_TILES)
 			{
 				if(!UpgradeAndValidateTilesLayerItem(NewDataFile, GroupIndex, LayerIndex, reinterpret_cast<CMapItemLayerTilemap *>(pLayer), LayerItemIndex, LayerItemSize))
@@ -169,6 +219,9 @@ bool CMap::Load(const char *pFullName, IStorage *pStorage, const char *pPath, in
 	}
 
 	// Lazily validate data and replace compressed tile layers with uncompressed ones.
+	// bestclient
+	size_t RemainingTileBytes = 512 * 1024 * 1024;
+	// bestclient
 	std::set<int> UsedDataIndices;
 	for(int GroupIndex = 0; GroupIndex < GroupsNum; GroupIndex++)
 	{
@@ -178,7 +231,8 @@ bool CMap::Load(const char *pFullName, IStorage *pStorage, const char *pPath, in
 			CMapItemLayer *pLayer = static_cast<CMapItemLayer *>(NewDataFile.GetItem(LayersStart + pGroup->m_StartLayer + LayerIndex));
 			if(pLayer->m_Type == LAYERTYPE_TILES)
 			{
-				if(!ValidateAndUnpackTilesLayerData(NewDataFile, GroupIndex, LayerIndex, reinterpret_cast<const CMapItemLayerTilemap *>(pLayer), *pGameLayer, UsedDataIndices))
+				// bestclient
+				if(!ValidateAndUnpackTilesLayerData(NewDataFile, GroupIndex, LayerIndex, reinterpret_cast<const CMapItemLayerTilemap *>(pLayer), *pGameLayer, UsedDataIndices, RemainingTileBytes)) // bestclient
 				{
 					return false;
 				}
@@ -254,12 +308,18 @@ int CMap::Size() const
 
 bool CMap::ValidateMapVersion(CDataFileReader &NewDataFile)
 {
-	const int VersionItemIndex = NewDataFile.FindItemIndex(MAPITEMTYPE_VERSION, 0);
-	if(VersionItemIndex < 0)
+	int VersionItemIndex, VersionItemNum; // bestclient
+	NewDataFile.GetType(MAPITEMTYPE_VERSION, &VersionItemIndex, &VersionItemNum);
+	if(VersionItemNum == 0) // bestclient
 	{
 		log_error("map/load", "Map version item is missing.");
 		return false;
 	}
+	if(VersionItemNum > 1) // bestclient
+	{
+		log_error("map/load", "Map has multiple map version items (%d).", VersionItemNum);
+		return false;
+	} // bestclient
 	const size_t VersionItemSize = NewDataFile.GetItemSize(VersionItemIndex);
 	if(VersionItemSize < sizeof(CMapItemVersion))
 	{
@@ -566,7 +626,8 @@ bool CMap::UpgradeAndValidateTilesLayerItem(
 	return true;
 }
 
-bool CMap::ValidateAndUnpackTilesLayerData(CDataFileReader &NewDataFile, int GroupIndex, int LayerIndex, const CMapItemLayerTilemap *pLayerTilemap, const CMapItemLayerTilemap &GameLayer, std::set<int> &UsedDataIndices)
+// bestclient
+bool CMap::ValidateAndUnpackTilesLayerData(CDataFileReader &NewDataFile, int GroupIndex, int LayerIndex, const CMapItemLayerTilemap *pLayerTilemap, const CMapItemLayerTilemap &GameLayer, std::set<int> &UsedDataIndices, size_t &RemainingTileBytes) // bestclient
 {
 	size_t TileSize;
 	int DataIndex;
@@ -637,6 +698,15 @@ bool CMap::ValidateAndUnpackTilesLayerData(CDataFileReader &NewDataFile, int Gro
 		return false;
 	}
 
+	// bestclient
+	if(TilemapSize > 256 * 1024 * 1024 || TilemapSize > RemainingTileBytes)
+	{
+		log_error("map/load", "Tile memory limit exceeded at layer %d in group %d.", LayerIndex, GroupIndex);
+		return false;
+	}
+	RemainingTileBytes -= TilemapSize;
+	// bestclient
+
 	// The collision uses the size of the game layer for the data of all physics layers,
 	// so physics layers must contain at least as many tiles as the game layer.
 	if(LayerType != LAYERTYPE_TILES && LayerType != LAYERTYPE_GAME &&
@@ -661,6 +731,14 @@ bool CMap::ValidateAndUnpackTilesLayerData(CDataFileReader &NewDataFile, int Gro
 				free(pData);
 				return std::make_pair(nullptr, 0);
 			}
+			// bestclient
+			if(Size % TileSize != 0 || SavedTilesSize < (TilemapCount + 255) / 256 || SavedTilesSize > TilemapCount)
+			{
+				log_error("map/load", "Invalid packed tile count at layer %d in group %d.", LayerIndex, GroupIndex);
+				free(pData);
+				return std::make_pair(nullptr, 0);
+			}
+			// bestclient
 			CTile *pTiles = static_cast<CTile *>(malloc(TilemapSize));
 			if(pTiles == nullptr)
 			{

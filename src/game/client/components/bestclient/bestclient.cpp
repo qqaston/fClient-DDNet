@@ -2,6 +2,8 @@
 #include "bestclient.h"
 
 #include "chat_qol.h"
+#include "clientindicator/version_label.h"
+#include "http_json.h"
 
 #include <base/color.h>
 #include <base/fs.h>
@@ -31,9 +33,9 @@
 #include <game/client/components/bestclient/fx/own_tee.h>
 #include <game/client/components/bestclient/ui_theme/style.h>
 #include <game/client/components/mapimages.h>
-#include <game/client/components/sounds.h>
 #include <game/client/components/menus.h>
 #include <game/client/components/skins.h>
+#include <game/client/components/sounds.h>
 #include <game/client/gameclient.h>
 #include <game/client/render.h>
 #include <game/client/ui.h>
@@ -43,13 +45,131 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
+#if defined(CONF_PLATFORM_LINUX) && defined(SDL_VIDEO_DRIVER_X11)
+#include <X11/Xlib.h>
+#include <langinfo.h>
+
+#include <clocale>
+#include <cstdlib>
+#undef Status
+#endif
 #if defined(CONF_FAMILY_UNIX) && !defined(CONF_PLATFORM_ANDROID)
-#include <cerrno>
 #include <sys/wait.h>
 #include <unistd.h>
+
+#include <cerrno>
 #endif
 
-static const int FROZEN_SKIN_MAX_DARKEN = 70;
+#if defined(CONF_PLATFORM_LINUX) && defined(SDL_VIDEO_DRIVER_X11)
+static const char *FindX11LocaleFallback()
+{
+	for(const char *pName : {"", "C.UTF-8", "en_US.UTF-8"})
+	{
+		locale_t Locale = newlocale(LC_ALL_MASK, pName, nullptr);
+		if(!Locale)
+			continue;
+		const bool Utf8 = str_comp_nocase(nl_langinfo_l(CODESET, Locale), "UTF-8") == 0;
+		freelocale(Locale);
+		if(Utf8)
+			return *pName ? pName : nullptr;
+	}
+	return nullptr;
+}
+
+static bool IsX11InputMethodMissing(const char *pModifiers)
+{
+	const char *pMethod = str_startswith(pModifiers, "@im=");
+	if(!pMethod || !*pMethod || str_comp(pMethod, "none") == 0 || str_comp(pMethod, "local") == 0)
+		return false;
+
+	void *pX11 = SDL_LoadObject("libX11.so.6");
+	if(!pX11)
+		return false;
+	const auto InitThreads = reinterpret_cast<decltype(&XInitThreads)>(SDL_LoadFunction(pX11, "XInitThreads"));
+	const auto OpenDisplay = reinterpret_cast<decltype(&XOpenDisplay)>(SDL_LoadFunction(pX11, "XOpenDisplay"));
+	const auto CloseDisplay = reinterpret_cast<decltype(&XCloseDisplay)>(SDL_LoadFunction(pX11, "XCloseDisplay"));
+	const auto InternAtom = reinterpret_cast<decltype(&XInternAtom)>(SDL_LoadFunction(pX11, "XInternAtom"));
+	const auto GetSelectionOwner = reinterpret_cast<decltype(&XGetSelectionOwner)>(SDL_LoadFunction(pX11, "XGetSelectionOwner"));
+	bool Missing = false;
+	if(InitThreads && OpenDisplay && CloseDisplay && InternAtom && GetSelectionOwner && InitThreads())
+	{
+		Display *pDisplay = OpenDisplay(nullptr);
+		if(pDisplay)
+		{
+			const std::string Selection = std::string("@server=") + pMethod;
+			const Atom Server = InternAtom(pDisplay, Selection.c_str(), True);
+			Missing = Server == None || GetSelectionOwner(pDisplay, Server) == None;
+			CloseDisplay(pDisplay);
+		}
+	}
+	SDL_UnloadObject(pX11);
+	return Missing;
+}
+
+int BestClientInitSdlVideo()
+{
+	const char *pDisplay = std::getenv("DISPLAY");
+	const char *pDriver = SDL_GetHint("SDL_VIDEODRIVER");
+	if(!pDisplay || !*pDisplay || (pDriver && *pDriver && !str_startswith_nocase(pDriver, "x11")))
+		return SDL_InitSubSystem(SDL_INIT_VIDEO);
+
+	const char *pFallback = FindX11LocaleFallback();
+	const char *pModifiers = std::getenv("XMODIFIERS");
+	const std::string Modifiers = pModifiers ? pModifiers : "";
+	const bool UseLocalInput = IsX11InputMethodMissing(Modifiers.c_str());
+	const char *pLocale = std::getenv("LC_ALL");
+	const bool HadLocale = pLocale != nullptr;
+	const std::string OriginalLocale = pLocale ? pLocale : "";
+	const bool OverrideLocale = pFallback && setenv("LC_ALL", pFallback, 1) == 0;
+	const bool OverrideModifiers = UseLocalInput && setenv("XMODIFIERS", "@im=none", 1) == 0;
+
+	const int Result = SDL_InitSubSystem(SDL_INIT_VIDEO);
+
+	if(OverrideModifiers)
+		setenv("XMODIFIERS", Modifiers.c_str(), 1);
+	if(OverrideLocale)
+	{
+		if(HadLocale)
+			setenv("LC_ALL", OriginalLocale.c_str(), 1);
+		else
+			unsetenv("LC_ALL");
+	}
+	return Result;
+}
+#endif
+
+IGraphics::CTextureHandle CMenus::LoadEntitiesPreview(const char *pName)
+{
+	const bool Default = str_comp(pName, "default") == 0;
+	char aFolder[IO_MAX_PATH_LENGTH];
+	if(Default)
+		str_copy(aFolder, "editor/entities_clear");
+	else
+		str_format(aFolder, sizeof(aFolder), "assets/entities/%s", pName);
+
+	const bool IsFolder = Default || Storage()->FolderExists(aFolder, IStorage::TYPE_ALL);
+	char aPath[IO_MAX_PATH_LENGTH];
+	IGraphics::CTextureHandle Texture;
+	for(int i = 0; i < MAP_IMAGE_MOD_TYPE_COUNT; ++i)
+	{
+		if(IsFolder)
+		{
+			str_format(aPath, sizeof(aPath), "%s/%s.png", aFolder, gs_apModEntitiesNames[i]);
+			Texture = Graphics()->LoadTexture(aPath, IStorage::TYPE_ALL);
+			if(Texture.IsValid() && !Texture.IsNullTexture())
+				return Texture;
+		}
+		if(!Default && i == MAP_IMAGE_MOD_TYPE_DDNET)
+		{
+			str_format(aPath, sizeof(aPath), "%s.png", aFolder);
+			Texture = Graphics()->LoadTexture(aPath, IStorage::TYPE_ALL);
+			if(!IsFolder || (Texture.IsValid() && !Texture.IsNullTexture()))
+				return Texture;
+		}
+	}
+	return Texture;
+}
 
 bool BestClientShouldEnchant(const CGameClient *pGameClient, int ClientId, bool Weapon)
 {
@@ -68,117 +188,117 @@ void BestClientSetSkinPreview(CTeeRenderInfo &Info, float Time)
 
 namespace
 {
-constexpr int GLINT_GRID = 20;
+	constexpr int GLINT_GRID = 20;
 
-float GlintTile(vec2 Pos)
-{
-	static constexpr char s_aaTile[][9] = {
-		"12000463",
-		"45000133",
-		"36400001",
-		"01472000",
-		"00143003",
-		"20001251",
-		"43000173",
-		"16200015",
+	float GlintTile(vec2 Pos)
+	{
+		static constexpr char s_aaTile[][9] = {
+			"12000463",
+			"45000133",
+			"36400001",
+			"01472000",
+			"00143003",
+			"20001251",
+			"43000173",
+			"16200015",
+		};
+		const int X = static_cast<int>(std::floor(Pos.x));
+		const int Y = static_cast<int>(std::floor(Pos.y));
+		const auto Sample = [&](int Dx, int Dy) {
+			return (s_aaTile[(Y + Dy) & 7][(X + Dx) & 7] - '0') / 7.0f;
+		};
+		const float Fx = Pos.x - X, Fy = Pos.y - Y;
+		return mix(mix(Sample(0, 0), Sample(1, 0), Fx), mix(Sample(0, 1), Sample(1, 1), Fx), Fy);
+	}
+
+	float GlintCoverage(vec2 Pos, float Time, float Size, int Pattern)
+	{
+		switch(Pattern)
+		{
+		case 0:
+		{
+			const float Base = GlintTile(vec2(Pos.x * 5.0f + Time, Pos.y * 8.0f - Time * 1.5f));
+			const float Flecks = GlintTile(vec2(-Pos.y * 9.0f + Time * 1.75f, Pos.x * 6.0f + Time * 0.75f));
+			const float Grain = Base * 0.75f + Flecks * 0.48f;
+			return std::clamp((Grain - 0.19f / Size) * 1.7f, 0.0f, 1.0f);
+		}
+		case 3:
+		{
+			Pos.x -= Time * 0.15f;
+			const float CellY = std::floor(Pos.y);
+			Pos.x += CellY * 0.381966f;
+			const float CellX = std::floor(Pos.x);
+			const float X = std::abs(Pos.x - CellX - 0.5f);
+			const float Y = std::abs(Pos.y - CellY - 0.5f);
+			const float Twinkle = 0.76f + 0.24f * std::cos(Time * 1.8f + CellX * 2.4f + CellY * 1.9f);
+			const float Radius = Size * Twinkle * 0.35f;
+			return Twinkle * std::max(0.0f, 1.0f - (std::max(X, Y) + 2.8f * std::min(X, Y)) / Radius);
+		}
+		default:
+		{
+			float Phase = Pos.y - Time * 0.22f;
+			if(Pattern == 2)
+				Phase += 0.19f * std::sin(Pos.x * pi * 2.0f + Time * 0.6f);
+			return std::max(0.0f, 1.0f - std::abs(Phase - std::round(Phase)) / (0.20f * Size));
+		}
+		}
+	}
+
+	struct SGlintPattern
+	{
+		float m_aaCoverage[GLINT_GRID + 1][GLINT_GRID + 1];
+		float m_Time = -1.0f;
+		int m_Pattern = -1;
+		int m_Angle = -1;
+		int m_Size = -1;
+		int m_Density = -1;
+		int m_Blur = -1;
+
+		void Update(float Time, int Pattern, int Angle, int Size, int Density, int Blur)
+		{
+			if(m_Time == Time && m_Pattern == Pattern && m_Angle == Angle && m_Size == Size && m_Density == Density && m_Blur == Blur)
+				return;
+			m_Time = Time;
+			m_Pattern = Pattern;
+			m_Angle = Angle;
+			m_Size = Size;
+			m_Density = Density;
+			m_Blur = Blur;
+			const vec2 Along = direction(m_Angle * pi / 180.0f);
+			const vec2 Across(-Along.y, Along.x);
+			for(int Y = 0; Y <= GLINT_GRID; ++Y)
+			{
+				for(int X = 0; X <= GLINT_GRID; ++X)
+				{
+					const vec2 Offset = (vec2(X, Y) / (float)GLINT_GRID - vec2(0.5f, 0.5f)) * (float)m_Density;
+					m_aaCoverage[Y][X] = GlintCoverage(vec2(dot(Offset, Along), dot(Offset, Across)), Time, m_Size / 100.0f, m_Pattern);
+				}
+			}
+			if(Blur == 0)
+				return;
+
+			float aaHorizontal[GLINT_GRID + 1][GLINT_GRID + 1] = {};
+			for(int Y = 0; Y <= GLINT_GRID; ++Y)
+			{
+				for(int X = 0; X <= GLINT_GRID; ++X)
+				{
+					for(int Dx = -2; Dx <= 2; ++Dx)
+						aaHorizontal[Y][X] += m_aaCoverage[Y][std::clamp(X + Dx, 0, GLINT_GRID)] * (3 - std::abs(Dx));
+				}
+			}
+			const float Strength = Blur / 100.0f;
+			for(int Y = 0; Y <= GLINT_GRID; ++Y)
+			{
+				for(int X = 0; X <= GLINT_GRID; ++X)
+				{
+					float Sum = 0.0f;
+					for(int Dy = -2; Dy <= 2; ++Dy)
+						Sum += aaHorizontal[std::clamp(Y + Dy, 0, GLINT_GRID)][X] * (3 - std::abs(Dy));
+					m_aaCoverage[Y][X] = mix(m_aaCoverage[Y][X], Sum / 81.0f, Strength);
+				}
+			}
+		}
 	};
-	const int X = static_cast<int>(std::floor(Pos.x));
-	const int Y = static_cast<int>(std::floor(Pos.y));
-	const auto Sample = [&](int Dx, int Dy) {
-		return (s_aaTile[(Y + Dy) & 7][(X + Dx) & 7] - '0') / 7.0f;
-	};
-	const float Fx = Pos.x - X, Fy = Pos.y - Y;
-	return mix(mix(Sample(0, 0), Sample(1, 0), Fx), mix(Sample(0, 1), Sample(1, 1), Fx), Fy);
-}
-
-float GlintCoverage(vec2 Pos, float Time, float Size, int Pattern)
-{
-	switch(Pattern)
-	{
-	case 0:
-	{
-		const float Base = GlintTile(vec2(Pos.x * 5.0f + Time, Pos.y * 8.0f - Time * 1.5f));
-		const float Flecks = GlintTile(vec2(-Pos.y * 9.0f + Time * 1.75f, Pos.x * 6.0f + Time * 0.75f));
-		const float Grain = Base * 0.75f + Flecks * 0.48f;
-		return std::clamp((Grain - 0.19f / Size) * 1.7f, 0.0f, 1.0f);
-	}
-	case 3:
-	{
-		Pos.x -= Time * 0.15f;
-		const float CellY = std::floor(Pos.y);
-		Pos.x += CellY * 0.381966f;
-		const float CellX = std::floor(Pos.x);
-		const float X = std::abs(Pos.x - CellX - 0.5f);
-		const float Y = std::abs(Pos.y - CellY - 0.5f);
-		const float Twinkle = 0.76f + 0.24f * std::cos(Time * 1.8f + CellX * 2.4f + CellY * 1.9f);
-		const float Radius = Size * Twinkle * 0.35f;
-		return Twinkle * std::max(0.0f, 1.0f - (std::max(X, Y) + 2.8f * std::min(X, Y)) / Radius);
-	}
-	default:
-	{
-		float Phase = Pos.y - Time * 0.22f;
-		if(Pattern == 2)
-			Phase += 0.19f * std::sin(Pos.x * pi * 2.0f + Time * 0.6f);
-		return std::max(0.0f, 1.0f - std::abs(Phase - std::round(Phase)) / (0.20f * Size));
-	}
-	}
-}
-
-struct SGlintPattern
-{
-	float m_aaCoverage[GLINT_GRID + 1][GLINT_GRID + 1];
-	float m_Time = -1.0f;
-	int m_Pattern = -1;
-	int m_Angle = -1;
-	int m_Size = -1;
-	int m_Density = -1;
-	int m_Blur = -1;
-
-	void Update(float Time, int Pattern, int Angle, int Size, int Density, int Blur)
-	{
-		if(m_Time == Time && m_Pattern == Pattern && m_Angle == Angle && m_Size == Size && m_Density == Density && m_Blur == Blur)
-			return;
-		m_Time = Time;
-		m_Pattern = Pattern;
-		m_Angle = Angle;
-		m_Size = Size;
-		m_Density = Density;
-		m_Blur = Blur;
-		const vec2 Along = direction(m_Angle * pi / 180.0f);
-		const vec2 Across(-Along.y, Along.x);
-		for(int Y = 0; Y <= GLINT_GRID; ++Y)
-		{
-			for(int X = 0; X <= GLINT_GRID; ++X)
-			{
-				const vec2 Offset = (vec2(X, Y) / (float)GLINT_GRID - vec2(0.5f, 0.5f)) * (float)m_Density;
-				m_aaCoverage[Y][X] = GlintCoverage(vec2(dot(Offset, Along), dot(Offset, Across)), Time, m_Size / 100.0f, m_Pattern);
-			}
-		}
-		if(Blur == 0)
-			return;
-
-		float aaHorizontal[GLINT_GRID + 1][GLINT_GRID + 1] = {};
-		for(int Y = 0; Y <= GLINT_GRID; ++Y)
-		{
-			for(int X = 0; X <= GLINT_GRID; ++X)
-			{
-				for(int Dx = -2; Dx <= 2; ++Dx)
-					aaHorizontal[Y][X] += m_aaCoverage[Y][std::clamp(X + Dx, 0, GLINT_GRID)] * (3 - std::abs(Dx));
-			}
-		}
-		const float Strength = Blur / 100.0f;
-		for(int Y = 0; Y <= GLINT_GRID; ++Y)
-		{
-			for(int X = 0; X <= GLINT_GRID; ++X)
-			{
-				float Sum = 0.0f;
-				for(int Dy = -2; Dy <= 2; ++Dy)
-					Sum += aaHorizontal[std::clamp(Y + Dy, 0, GLINT_GRID)][X] * (3 - std::abs(Dy));
-				m_aaCoverage[Y][X] = mix(m_aaCoverage[Y][X], Sum / 81.0f, Strength);
-			}
-		}
-	}
-};
 }
 
 void BestClientDrawGlint(IGraphics *pGraphics, vec2 Center, vec2 Size, float Angle, float Time, float Alpha, int Flip, const CDataSprite *pSprite, bool Weapon, bool Preview)
@@ -358,13 +478,13 @@ int CBestClient::HudFramesPerSecond(float FrameTimeAverage)
 
 void CBestClient::UpdateGoresMode()
 {
-	if(!g_Config.m_BcGoresMode || !GameClient()->m_Snap.m_pLocalCharacter)
+	if(!g_Config.m_BcGoresMode || !GameClient()->ViewLocalCharacter())
 	{
 		m_GoresHeavyWeapon = false;
 		return;
 	}
 
-	const int CurWeapon = GameClient()->m_Snap.m_pLocalCharacter->m_Weapon;
+	const int CurWeapon = GameClient()->ViewLocalCharacter()->m_Weapon;
 	m_GoresHeavyWeapon = CurWeapon == WEAPON_GRENADE || CurWeapon == WEAPON_LASER || CurWeapon == WEAPON_SHOTGUN;
 	if(g_Config.m_BcGoresModeDisableIfWeapons && m_GoresHeavyWeapon)
 		return;
@@ -525,6 +645,50 @@ void CBestClient::OnInit()
 	BestClientUiTheme::LoadFile(Storage());
 }
 
+void CBestClient::RenderSeasonalButtonSnow(const CUIRect &Button)
+{
+	const float Outset = Button.h * 0.08f;
+	const CUIRect Snow{Button.x - Outset, Button.y - Button.h * 0.26f, Button.w + 2.0f * Outset, Button.h * 0.73f};
+	DrawSeasonalButtonDecoration(Snow, {0.0f, 0.0f, 1.0f, 0.375f});
+}
+
+void CBestClient::RenderSeasonalBestClientTabOrnament(const CUIRect &Button, const SUIAnimator *pAnimator)
+{
+	if(Client()->State() != IClient::STATE_OFFLINE)
+		return;
+
+	float Right = Button.x + Button.w;
+	float Top = Button.y;
+	if(pAnimator)
+	{
+		Right += pAnimator->m_Value * (pAnimator->m_XOffset + pAnimator->m_WOffset);
+		Top += pAnimator->m_Value * pAnimator->m_YOffset;
+	}
+	const float Size = std::min(Button.h, 23.0f);
+	const float Left = std::min(Right - Size * 0.5f, Ui()->Screen()->w - Size * (27.0f / 32.0f));
+	const CUIRect Ornament{Left, Top - Size * (3.0f / 32.0f), Size, Size};
+	DrawSeasonalButtonDecoration(Ornament, {0.0f, 0.375f, 32.0f / 1024.0f, 0.125f});
+}
+
+void CBestClient::DrawSeasonalButtonDecoration(const CUIRect &Rect, const CUIRect &TextureRect)
+{
+	if(!g_Config.m_BcSeasonalDecorations)
+		return;
+	if(!m_SeasonalButtonsTexture.IsValid())
+		m_SeasonalButtonsTexture = Graphics()->LoadTexture("BestClient/seasonal_buttons.png", IStorage::TYPE_ALL, IGraphics::TEXLOAD_NO_MIPMAPS);
+	if(!m_SeasonalButtonsTexture.IsValid() || m_SeasonalButtonsTexture.IsNullTexture())
+		return;
+
+	Graphics()->BlendNormal();
+	Graphics()->TextureSet(m_SeasonalButtonsTexture);
+	Graphics()->QuadsBegin();
+	Graphics()->QuadsSetSubset(TextureRect.x, TextureRect.y, TextureRect.x + TextureRect.w, TextureRect.y + TextureRect.h);
+	const IGraphics::CQuadItem Quad(Rect.x, Rect.y, Rect.w, Rect.h);
+	Graphics()->QuadsDrawTL(&Quad, 1);
+	Graphics()->QuadsEnd();
+	Graphics()->TextureClear();
+}
+
 void CBestClient::OnConsoleInit()
 {
 	IConfigManager *pConfigManager = Kernel()->RequestInterface<IConfigManager>();
@@ -537,18 +701,15 @@ void CBestClient::OnConsoleInit()
 	Console()->Register("mute_part", "s[fragment]", CFGFLAG_CLIENT, [](IConsole::IResult *pResult, void *pUserData) {
 		auto *pThis = static_cast<CBestClient *>(pUserData);
 		if(!pThis->SetChatMutePart(pResult->GetString(0), true))
-			pThis->Console()->Print(IConsole::OUTPUT_LEVEL_STANDARD, "mute_part", "Enter a non-blank nickname fragment that fits in a player name.");
-	}, this, "Mute chat from players whose nickname contains this fragment, ignoring case");
+			pThis->Console()->Print(IConsole::OUTPUT_LEVEL_STANDARD, "mute_part", "Enter a non-blank nickname fragment that fits in a player name."); }, this, "Mute chat from players whose nickname contains this fragment, ignoring case");
 
 	Console()->Register("unmute_part", "s[fragment]", CFGFLAG_CLIENT, [](IConsole::IResult *pResult, void *pUserData) {
 		auto *pThis = static_cast<CBestClient *>(pUserData);
-		pThis->SetChatMutePart(pResult->GetString(0), false);
-	}, this, "Remove a nickname fragment from chat mute");
+		pThis->SetChatMutePart(pResult->GetString(0), false); }, this, "Remove a nickname fragment from chat mute");
 
 	Console()->Register("bc_saves", "", CFGFLAG_CLIENT, [](IConsole::IResult *, void *pUserData) {
 		CBestClient *pThis = static_cast<CBestClient *>(pUserData);
-		CChatQoL::ListSavesForCurrentMap(pThis->GameClient()->m_Chat);
-	}, this, "List team saves for the current map in chat");
+		CChatQoL::ListSavesForCurrentMap(pThis->GameClient()->m_Chat); }, this, "List team saves for the current map in chat");
 }
 
 void CBestClient::OnMapLoad()
@@ -634,6 +795,8 @@ void CBestClient::OnStateChange(int NewState, int OldState)
 
 void CBestClient::OnUpdate()
 {
+	if(!g_Config.m_BcSeasonalDecorations && m_SeasonalButtonsTexture.IsValid())
+		Graphics()->UnloadTexture(&m_SeasonalButtonsTexture);
 	m_SharedGunpacks.OnUpdate(*GameClient());
 	m_AnimatedSkin.Update();
 	UpdateFindHours();
@@ -664,6 +827,7 @@ void CBestClient::OnUpdate()
 
 void CBestClient::OnShutdown()
 {
+	Graphics()->UnloadTexture(&m_SeasonalButtonsTexture);
 	m_SharedGunpacks.OnShutdown(*GameClient());
 	m_AnimatedSkin.Shutdown();
 	m_Changelog.Shutdown();
@@ -700,8 +864,8 @@ void CBestClient::UpdateDynamicCamera()
 	const auto &Snap = GameClient()->m_Snap;
 	const int Width = Graphics()->ScreenWidth();
 	const int Height = Graphics()->ScreenHeight();
-	if(!g_Config.m_BcDynamicCamera || Client()->State() != IClient::STATE_ONLINE || Snap.m_SpecInfo.m_Active || !GameClient()->m_Camera.ZoomAllowed() ||
-		!Snap.m_pLocalCharacter || Snap.m_LocalClientId < 0 || Width <= 0 || Height <= 0)
+	if(!g_Config.m_BcDynamicCamera || Client()->State() != IClient::STATE_ONLINE || GameClient()->ViewSpecInfo().m_Active || !GameClient()->m_Camera.ZoomAllowed() ||
+		!GameClient()->ViewLocalCharacter() || Snap.m_LocalClientId < 0 || Width <= 0 || Height <= 0)
 	{
 		m_DynamicCameraClientId = -1;
 		m_DynamicCameraAngle = 0.0f;
@@ -714,7 +878,7 @@ void CBestClient::UpdateDynamicCamera()
 		m_DynamicCameraAngle = 0.0f;
 	}
 
-	float VelocityX = Snap.m_pLocalCharacter->m_VelX / 256.0f;
+	float VelocityX = GameClient()->ViewLocalCharacter()->m_VelX / 256.0f;
 	if(GameClient()->Predict())
 		VelocityX = GameClient()->m_PredictedChar.m_Vel.x;
 	if(GameClient()->IsWorldPaused())
@@ -764,9 +928,9 @@ void CBestClient::OnClientNameChanged(int ClientId, const char *pNewName, const 
 		return;
 	if(ClientId == GameClient()->m_Snap.m_LocalClientId)
 		return;
-	for(int Dummy = 0; Dummy < NUM_DUMMIES; ++Dummy)
+	for(int LocalId : GameClient()->m_aLocalIds)
 	{
-		if(ClientId == GameClient()->m_aLocalIds[Dummy])
+		if(ClientId == LocalId)
 			return;
 	}
 
@@ -848,7 +1012,7 @@ void CBestClient::UpdateSpecMovedNotify()
 		return;
 	}
 
-	if(!GameClient()->m_Snap.m_SpecInfo.m_Active)
+	if(!GameClient()->ViewSpecInfo().m_Active)
 	{
 		m_SpecMovedActiveTick = -1;
 		m_SpecMovedNotifyTime = -999.0f;
@@ -862,7 +1026,7 @@ void CBestClient::UpdateSpecMovedNotify()
 		return;
 	}
 
-	const auto &CharInfo = GameClient()->m_Snap.m_aCharacters[LocalId];
+	const auto &CharInfo = GameClient()->ViewCharacter(LocalId);
 	if(!CharInfo.m_Active)
 	{
 		m_SpecMovedActiveTick = -1;
@@ -892,7 +1056,7 @@ void CBestClient::UpdateSpecMovedNotify()
 
 void CBestClient::RenderSpecMovedNotify()
 {
-	if(!g_Config.m_BcSpecMovedNotify || !GameClient()->m_Snap.m_SpecInfo.m_Active)
+	if(!g_Config.m_BcSpecMovedNotify || !GameClient()->ViewSpecInfo().m_Active)
 		return;
 
 	constexpr float Duration = 2.5f;
@@ -932,9 +1096,9 @@ float BestClientTeeRenderSize(const CGameClient *pGameClient, int ClientId)
 {
 	if(ClientId >= 0)
 	{
-		for(int Dummy = 0; Dummy < NUM_DUMMIES; ++Dummy)
+		for(int LocalId : pGameClient->m_aLocalIds)
 		{
-			if(pGameClient->m_aLocalIds[Dummy] == ClientId)
+			if(LocalId == ClientId)
 				return 64.0f * g_Config.m_TcTeeScale / 100.0f;
 		}
 	}
@@ -945,7 +1109,7 @@ void BestClientRenderRealHitbox(IGraphics *pGraphics, CGameClient *pGameClient, 
 {
 	if(!pGraphics || !pGameClient || !g_Config.m_BcShowRealHitbox)
 		return;
-	if(ClientId < 0 || pGameClient->m_Snap.m_SpecInfo.m_Active)
+	if(ClientId < 0 || pGameClient->ViewSpecInfo().m_Active)
 		return;
 	if(ClientId != pGameClient->m_aLocalIds[g_Config.m_ClDummy])
 		return;
@@ -977,6 +1141,17 @@ void BestClientRenderVotePercentages(CUi *pUi, ITextRender *pTextRender, const C
 	pTextRender->TextColor(pTextRender->DefaultTextColor());
 }
 
+static int BestClientIndicatorImage(bool Developer, bool Fake, bool Light, bool Ego)
+{
+	if(Developer)
+		return IMAGE_BCDEVICON;
+	if(Fake)
+		return IMAGE_BCFAKEICON;
+	if(Ego)
+		return IMAGE_BCEGOICON;
+	return Light ? IMAGE_BCLIGHTICON : IMAGE_BCICON;
+}
+
 int CClientIndicator::PlayerIndicatorImage(int ClientId, bool *pIsBestClient) const
 {
 	const bool ValidClientId = ClientId >= 0 && ClientId < MAX_CLIENTS;
@@ -985,11 +1160,13 @@ int CClientIndicator::PlayerIndicatorImage(int ClientId, bool *pIsBestClient) co
 		*pIsBestClient = IsBestClient;
 	if(IsBestClient)
 	{
-		if(IsPlayerDeveloper(ClientId))
-			return IMAGE_BCDEVICON;
-		if(IsPlayerFakeVersion(ClientId))
-			return IMAGE_BCFAKEICON;
-		return IsPlayerLightEdition(ClientId) ? IMAGE_BCLIGHTICON : IMAGE_BCICON;
+		const bool Developer = IsPlayerDeveloper(ClientId);
+		const bool Fake = !Developer && IsPlayerFakeVersion(ClientId);
+		const bool CheckEdition = !Developer && !Fake;
+		char aVersion[64];
+		const bool Ego = CheckEdition && GetPlayerVersionLabel(ClientId, aVersion, sizeof(aVersion)) && str_comp(aVersion, BESTCLIENT_EGO_VERSION) == 0;
+		const bool Light = CheckEdition && !Ego && IsPlayerLightEdition(ClientId);
+		return BestClientIndicatorImage(Developer, Fake, Light, Ego);
 	}
 	if(!g_Config.m_BcClientIndicatorDetectOtherClients || !ValidClientId)
 		return -1;
@@ -998,10 +1175,30 @@ int CClientIndicator::PlayerIndicatorImage(int ClientId, bool *pIsBestClient) co
 	return ClientData.m_Active && BestClientHasRushieMarker(ClientData.m_ColorBody, ClientData.m_ColorFeet) ? IMAGE_BCRUSHIEICON : -1;
 }
 
+int CClientIndicator::BrowserPlayerIndicatorImage(const CServerInfo::CClient &Player)
+{
+	return BestClientIndicatorImage(Player.m_BestClientDeveloper, Player.m_BestClientFake, Player.m_BestClientLight, Player.m_BestClientEgo);
+}
+
+int CClientIndicator::ServerIndicatorImage(const CServerInfo &Server)
+{
+	if(Server.m_NumBestClientPlayers == 0)
+		return -1;
+	if(Server.m_NumBestClientDeveloperPlayers == Server.m_NumBestClientPlayers)
+		return IMAGE_BCDEVICON;
+	const int Original = Server.m_NumBestClientOriginalPlayers;
+	const int Light = Server.m_NumBestClientLightPlayers;
+	const int Ego = Server.m_NumBestClientEgoPlayers;
+	if(Original == 0 && Light == 0 && Ego == 0)
+		return IMAGE_BCFAKEICON;
+	if(Original >= Light && Original >= Ego)
+		return IMAGE_BCICON;
+	return Light >= Ego ? IMAGE_BCLIGHTICON : IMAGE_BCEGOICON;
+}
+
 void BestClientRenderIndicatorIcon(IGraphics *pGraphics, const CUIRect &Rect, bool Developer, bool Fake, bool Light, ColorRGBA Color)
 {
-	const int ImageId = Developer ? IMAGE_BCDEVICON : (Fake ? IMAGE_BCFAKEICON : (Light ? IMAGE_BCLIGHTICON : IMAGE_BCICON));
-	BestClientRenderIndicatorImage(pGraphics, Rect, ImageId, Color);
+	BestClientRenderIndicatorImage(pGraphics, Rect, BestClientIndicatorImage(Developer, Fake, Light, false), Color);
 }
 
 void BestClientRenderIndicatorImage(IGraphics *pGraphics, const CUIRect &Rect, int ImageId, ColorRGBA Color)
@@ -1024,6 +1221,53 @@ void BestClientRenderRushieIcon(IGraphics *pGraphics, const CUIRect &Rect)
 	BestClientRenderIndicatorImage(pGraphics, Rect, IMAGE_BCRUSHIEICON);
 }
 
+int CBestClient::ClientSideSkinSlot(int ClientId) const
+{
+	if(!in_range(ClientId, MAX_CLIENTS - 1) || Client()->State() != IClient::STATE_ONLINE || Client()->IsSixup())
+		return -1;
+
+	if(ClientId == GameClient()->m_aLocalIds[0])
+		return 0;
+	return ClientId == GameClient()->m_aLocalIds[1] ? 1 : -1;
+}
+
+void CBestClient::ApplyClientSideSkinForSlot(CTeeRenderInfo &RenderInfo, int Slot)
+{
+	if(Slot < 0 || Client()->IsSixup())
+		return;
+
+	const char *pSkinName = Slot == 0 ? g_Config.m_BcPlayerClientSideSkin : g_Config.m_BcDummyClientSideSkin;
+	if(pSkinName[0] == '\0')
+		return;
+
+	if(const CSkin *pSkin = GameClient()->m_Skins.FindOrNullptr(pSkinName))
+		RenderInfo.Apply(pSkin);
+}
+
+CTeeRenderInfo CBestClient::TeeRenderInfoForClient(int ClientId)
+{
+	if(!in_range(ClientId, MAX_CLIENTS - 1))
+		return {};
+
+	CTeeRenderInfo Info = GameClient()->m_aClients[ClientId].m_RenderInfo;
+	ApplyClientSideSkinForSlot(Info, ClientSideSkinSlot(ClientId));
+	return Info;
+}
+
+CTeeRenderInfo CBestClient::TeeRenderInfoForEvent(const CManagedTeeRenderInfo &Info)
+{
+	CTeeRenderInfo RenderInfo = Info.TeeRenderInfo();
+	ApplyClientSideSkinForSlot(RenderInfo, Info.ClientSideSkinSlot());
+	return RenderInfo;
+}
+
+std::shared_ptr<CManagedTeeRenderInfo> CGameClient::CreateManagedTeeRenderInfo(const CClientData &Client, int ClientId)
+{
+	auto pInfo = CreateManagedTeeRenderInfo(Client.m_RenderInfo, Client.ToSkinDescriptor());
+	pInfo->m_ClientSideSkinSlot = m_BestClient.ClientSideSkinSlot(ClientId);
+	return pInfo;
+}
+
 bool CBestClient::ApplyFrozenSkin(CTeeRenderInfo &RenderInfo, bool Frozen)
 {
 	if(!Frozen || g_Config.m_BcFrozenSkin[0] == '\0' || GameClient()->m_GameInfo.m_NoSkinChangeForFrozen)
@@ -1040,61 +1284,6 @@ bool CBestClient::ApplyFrozenSkin(CTeeRenderInfo &RenderInfo, bool Frozen)
 	RenderInfo.m_ColorBody = ColorRGBA(Brightness, Brightness, Brightness);
 	RenderInfo.m_ColorFeet = ColorRGBA(Brightness, Brightness, Brightness);
 	return true;
-}
-
-float CMenus::FrozenSkinSettingsHeight()
-{
-	return 2.0f + 20.0f + 20.0f + 2.0f + 40.0f;
-}
-
-void CMenus::RenderFrozenSkinSettings(CUIRect &View)
-{
-	CUIRect Label, Button;
-
-	bool UnknownSkin = false;
-	if(g_Config.m_BcFrozenSkin[0] != '\0')
-	{
-		const CSkins::CSkinContainer *pSkinContainer = GameClient()->m_Skins.FindContainerOrNullptr(g_Config.m_BcFrozenSkin);
-		UnknownSkin = pSkinContainer == nullptr ||
-			      pSkinContainer->State() == CSkins::CSkinContainer::EState::NOT_FOUND ||
-			      pSkinContainer->State() == CSkins::CSkinContainer::EState::ERROR;
-	}
-
-	View.HSplitTop(2.0f, nullptr, &View);
-	View.HSplitTop(20.0f, &Label, &View);
-	if(UnknownSkin)
-		TextRender()->TextColor(ColorRGBA(1.0f, 0.35f, 0.35f, 1.0f));
-	Ui()->DoLabel(&Label, Localize("Frozen skin"), 14.0f, TEXTALIGN_ML);
-	TextRender()->TextColor(TextRender()->DefaultTextColor());
-
-	View.HSplitTop(20.0f, &Button, &View);
-	static CLineInput s_FrozenSkinInput(g_Config.m_BcFrozenSkin, sizeof(g_Config.m_BcFrozenSkin));
-	Ui()->DoClearableEditBox(&s_FrozenSkinInput, &Button, 14.0f);
-	Ui()->DoToolTip(&s_FrozenSkinInput, &Button, Localize("Skin to show on frozen players, empty keeps the default behavior"));
-
-	View.HSplitTop(2.0f, nullptr, &View);
-	View.HSplitTop(40.0f, &Button, &View);
-
-	CUIRect ValueLabel, ScrollBar;
-	Button.HSplitMid(&ValueLabel, &ScrollBar);
-
-	char aBuf[64];
-	char aValueBuf[32];
-	// bestclient
-	if(BestClientUiTheme::IsNewScrollbar())
-	{
-		str_format(aValueBuf, sizeof(aValueBuf), "%d%%", g_Config.m_BcFrozenSkinDarken);
-		str_copy(aBuf, Localize("Darken"));
-	}
-	else
-		str_format(aBuf, sizeof(aBuf), "%s: %d%%", Localize("Darken"), g_Config.m_BcFrozenSkinDarken);
-	// bestclient
-
-	g_Config.m_BcFrozenSkinDarken = CUi::ms_LinearScrollbarScale.ToAbsolute(
-		Ui()->DoScrollbarH(&g_Config.m_BcFrozenSkinDarken, &ScrollBar, CUi::ms_LinearScrollbarScale.ToRelative(g_Config.m_BcFrozenSkinDarken, 0, FROZEN_SKIN_MAX_DARKEN), nullptr, BestClientUiTheme::IsNewScrollbar() ? aValueBuf : nullptr),
-		0, FROZEN_SKIN_MAX_DARKEN);
-
-	Ui()->DoLabel(&ValueLabel, aBuf, ValueLabel.h * CUi::ms_FontmodHeight * 0.8f, TEXTALIGN_ML);
 }
 
 void CBestClient::EnsureAudioDefaultPack()
@@ -1133,28 +1322,27 @@ void CBestClient::EnsureAudioDefaultPack()
 			io_close(File);
 		}
 		free(pData);
-		return 0;
-	}, Storage());
+		return 0; }, Storage());
 }
 
 namespace
 {
-bool JsonIntField(const json_value *pValue, int *pOut)
-{
-	if(!pValue || pValue == &json_value_none || !pOut)
+	bool JsonIntField(const json_value *pValue, int *pOut)
+	{
+		if(!pValue || pValue == &json_value_none || !pOut)
+			return false;
+		if(pValue->type == json_integer && pValue->u.integer >= 0 && pValue->u.integer <= std::numeric_limits<int>::max())
+		{
+			*pOut = (int)pValue->u.integer;
+			return true;
+		}
+		if(pValue->type == json_double && pValue->u.dbl >= 0 && pValue->u.dbl <= std::numeric_limits<int>::max())
+		{
+			*pOut = (int)pValue->u.dbl;
+			return true;
+		}
 		return false;
-	if(pValue->type == json_integer)
-	{
-		*pOut = (int)pValue->u.integer;
-		return true;
 	}
-	if(pValue->type == json_double)
-	{
-		*pOut = (int)pValue->u.dbl;
-		return true;
-	}
-	return false;
-}
 }
 
 void CBestClient::ResetFindHours()
@@ -1184,6 +1372,7 @@ void CBestClient::FetchFindHours(const char *pName)
 	str_format(aUrl, sizeof(aUrl), "https://ddstats.tw/player/json?player=%s", aEncoded);
 
 	m_pFindHoursTask = HttpGet(aUrl);
+	m_pFindHoursTask->MaxResponseSize(2 * 1024 * 1024);
 	m_pFindHoursTask->Timeout(CTimeout{20000, 0, 500, 10});
 	m_pFindHoursTask->LogProgress(HTTPLOG::FAILURE);
 	m_pFindHoursTask->FailOnErrorStatus(false);
@@ -1203,7 +1392,7 @@ void CBestClient::UpdateFindHours()
 		return;
 	}
 
-	json_value *pRoot = pTask->ResultJson();
+	json_value *pRoot = BestClient::ParseHttpJson(*pTask, 16 * 1024 * 1024);
 	int Seconds = 0;
 	int Points = 0;
 	bool Ok = false;
@@ -1338,6 +1527,11 @@ CNetObj_PlayerInput CControls::FastInputSnapshot(int Dummy) const
 	return Input;
 }
 
+bool CGameClient::IsSnapshotMapReady() const
+{
+	return m_Layers.GameLayer() && m_Collision.GameLayer() && m_Collision.GetWidth() > 0 && m_Collision.GetHeight() > 0;
+}
+
 bool CGameClient::IsMeowClientInputMode() const
 {
 	return m_MeowInput.IsActive() || m_SnowInput.IsActive() || m_NextInput.IsActive();
@@ -1374,4 +1568,41 @@ int CGameClient::MeowClientOthersTicks(bool SnowHookLogic) const
 	if(m_NextInput.IsActive())
 		return m_NextInput.OthersTickOffset();
 	return 0;
+}
+
+const CGameClient::CSnapState::CSpectateInfo &CGameClient::ViewSpecInfo() const
+{
+	return m_FastPractice.LocalSpectating() ? m_PracticeSpecInfo : m_Snap.m_SpecInfo;
+}
+
+void CCamera::RestorePracticeCursor(int Conn)
+{
+	if(m_CamType != CAMTYPE_SPEC)
+		return;
+	auto &Controls = GameClient()->m_Controls;
+	Controls.m_aMousePos[Conn] = m_aLastPos[Conn];
+	Controls.m_aMouseInputType[Conn] = CControls::EMouseInputType::AUTOMATED;
+	m_CamType = CAMTYPE_PLAYER;
+}
+
+const CGameClient::CSnapState::CCharacterInfo &CGameClient::ViewCharacter(int Id) const
+{
+	if(m_FastPractice.IsPracticeParticipant(Id))
+		return m_aPracticeViews[Id == m_FastPractice.ControlledPracticeId() ? g_Config.m_ClDummy : !g_Config.m_ClDummy];
+	return m_Snap.m_aCharacters[Id];
+}
+
+const CNetObj_Character *CGameClient::ViewLocalCharacter() const
+{
+	if(!m_FastPractice.Active())
+		return m_Snap.m_pLocalCharacter;
+	return m_FastPractice.Playing() ? &ViewCharacter(m_FastPractice.ControlledPracticeId()).m_Cur : nullptr;
+}
+
+bool CGameClient::ViewFrozen(int Id) const
+{
+	const auto &Data = m_aClients[Id];
+	if(m_FastPractice.IsPracticeParticipant(Id))
+		return Data.m_Predicted.m_FreezeEnd != 0 || Data.m_Predicted.m_DeepFrozen;
+	return Data.m_FreezeEnd > 0 || Data.m_DeepFrozen;
 }

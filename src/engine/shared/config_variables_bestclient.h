@@ -7,6 +7,10 @@
 #define MACRO_CONFIG_STR(Name, ScriptName, Len, Def, Save, Desc) ;
 #endif
 
+// Client-side skin
+MACRO_CONFIG_STR(BcPlayerClientSideSkin, bc_player_client_side_skin, 24, "", CFGFLAG_CLIENT | CFGFLAG_SAVE | CFGFLAG_INSENSITIVE, "Local skin override for the player")
+MACRO_CONFIG_STR(BcDummyClientSideSkin, bc_dummy_client_side_skin, 24, "", CFGFLAG_CLIENT | CFGFLAG_SAVE | CFGFLAG_INSENSITIVE, "Local skin override for the dummy")
+
 // Frozen skin
 MACRO_CONFIG_STR(BcFrozenSkin, bc_frozen_skin, 24, "", CFGFLAG_CLIENT | CFGFLAG_SAVE | CFGFLAG_INSENSITIVE, "Skin to show on frozen players, empty keeps the default behavior")
 MACRO_CONFIG_INT(BcFrozenSkinDarken, bc_frozen_skin_darken, 0, 0, 70, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Darken the frozen skin override (0 - normal, 70 - max darkened)")
@@ -62,6 +66,7 @@ MACRO_CONFIG_INT(BcAnimatedSkin, bc_animated_skin, 0, 0, 1, CFGFLAG_CLIENT | CFG
 MACRO_CONFIG_STR(BcAnimatedSkinFile, bc_animated_skin_file, 256, "", CFGFLAG_CLIENT | CFGFLAG_SAVE, "Selected media file in animated_skins")
 MACRO_CONFIG_INT(BcSharedGunpacks, bc_shared_gunpacks, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Share your game skin and show other players' shared weapons and hooks")
 MACRO_CONFIG_STR(BcSharedGunpacksUrl, bc_shared_gunpacks_url, 181, "https://shared.bestclient.fun", CFGFLAG_CLIENT | CFGFLAG_SAVE, "Shared Gunpacks service origin (HTTPS, or literal loopback HTTP for testing)")
+MACRO_CONFIG_INT(BcSkipMotd, bc_skip_motd, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Hide the server MOTD popup when joining")
 MACRO_CONFIG_INT(BcShowTeeCoords, bc_show_tee_coords, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Show each tee's X coordinate above it")
 MACRO_CONFIG_INT(BcShowRealHitbox, bc_show_real_hitbox, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Show a dot at the center of your real hitbox")
 MACRO_CONFIG_COL(BcShowRealHitboxColor, bc_show_real_hitbox_color, 0xFFFFFFFFU, CFGFLAG_CLIENT | CFGFLAG_SAVE | CFGFLAG_COLALPHA, "Color of the real hitbox center dot")
@@ -297,6 +302,7 @@ MACRO_CONFIG_INT(BcSettingsNavExpanded, bc_settings_nav_expanded, 0, 0, 15, CFGF
 
 // UI Themes
 MACRO_CONFIG_INT(BcUiThemes, bc_ui_themes, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Enable UI Themes")
+MACRO_CONFIG_INT(BcSeasonalDecorations, bc_seasonal_decorations, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Enable seasonal menu decorations")
 MACRO_CONFIG_INT(BcUiThemeElement, bc_ui_theme_element, 0, 0, 10, CFGFLAG_CLIENT, "Selected UI Themes custom element")
 MACRO_CONFIG_INT(BcCustomUiBackground, bc_custom_ui_background, 0, 0, 1, CFGFLAG_CLIENT, "Enable colorable UI background")
 MACRO_CONFIG_INT(BcCustomUiGradientAnimateSpeed, bc_custom_ui_gradient_animate_speed, 35, 0, 100, CFGFLAG_CLIENT, "UI Themes gradient animate speed")
@@ -394,7 +400,7 @@ MACRO_CONFIG_INT(BrFilterBestclient, br_filter_bestclient, 0, 0, 1, CFGFLAG_CLIE
 // Client Indicator
 MACRO_CONFIG_INT(BcClientIndicatorDetectOtherClients, bc_client_indicator_detect_other_clients, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Detect RushieClient using skin color markers")
 MACRO_CONFIG_INT(BcClientIndicatorVersions, bc_client_indicator_versions, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Show versions tab in BestClient server browser panel")
-MACRO_CONFIG_INT(DbgClientIndicator, dbg_client_indicator, 0, 0, 2, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Debug logging for BestClient indicator (1=verbose, 2=dump all UDP packet bytes sent/received)")
+MACRO_CONFIG_INT(DbgClientIndicator, dbg_client_indicator, 0, 0, 2, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Debug logging for BestClient indicator (1=verbose, 2=packet metadata and timing)")
 MACRO_CONFIG_INT(BcNameplateClientIndicatorOffsetX, bc_nameplate_client_indicator_offset_x, 0, -400, 400, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Horizontal offset for the client indicator in nameplates")
 MACRO_CONFIG_INT(BcNameplateClientIndicatorOffsetY, bc_nameplate_client_indicator_offset_y, 0, -400, 400, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Vertical offset for the client indicator in nameplates")
 MACRO_CONFIG_INT(BcNameplateVoiceOffsetX, bc_nameplate_voice_offset_x, 0, -400, 400, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Horizontal offset for the voice icon in nameplates")
@@ -428,12 +434,13 @@ MACRO_CONFIG_INT(BcOptimizerFpsFogCullMapTiles, bc_optimizer_fps_fog_cull_map_ti
 MACRO_CONFIG_INT(BcHighProcessPriority, bc_high_process_priority, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Set DDNets process priority to high")
 MACRO_CONFIG_INT(BcDiscordNormalProcessPriority, bc_discord_normal_process_priority, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Set Discord process priority to normal")
 
-// Chat media
+// Chat media (hardened by FClient)
 MACRO_CONFIG_INT(BcChatMediaPreview, bc_chat_media_preview, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Render media previews from chat links")
+MACRO_CONFIG_INT(FcChatMediaAutoLoad, fc_chat_media_auto_load, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Automatically download chat media from allowed domains without clicking (0 = Click-to-Load)")
 MACRO_CONFIG_INT(BcChatMediaPhotos, bc_chat_media_photos, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Render photo previews from chat links")
 MACRO_CONFIG_INT(BcChatMediaGifs, bc_chat_media_gifs, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Render GIF and animated media previews from chat links")
 MACRO_CONFIG_INT(BcChatMediaContentFilter, bc_chat_media_content_filter, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Allow chat media previews only from configured domains")
-MACRO_CONFIG_STR(BcChatMediaAllowedDomains, bc_chat_media_allowed_domains, 512, "tenor.com; imgur.com; giphy.com; gifs.teeworlds.xyz", CFGFLAG_CLIENT | CFGFLAG_SAVE, "Semicolon-separated allowlist for chat media domains")
+MACRO_CONFIG_STR(BcChatMediaAllowedDomains, bc_chat_media_allowed_domains, 512, "tenor.com; imgur.com; giphy.com", CFGFLAG_CLIENT | CFGFLAG_SAVE, "Semicolon-separated allowlist for chat media domains")
 MACRO_CONFIG_INT(BcChatMediaPreviewMaxWidth, bc_chat_media_preview_max_width, 220, 120, 400, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Maximum width of chat media previews")
 
 // Chat bubbles (above players)

@@ -7,6 +7,9 @@
 
 #include <base/dbg.h>
 #include <base/hash_ctxt.h>
+// bestclient
+#include <base/io.h>
+// bestclient
 #include <base/log.h>
 #include <base/mem.h>
 #include <base/secure.h>
@@ -1448,20 +1451,36 @@ const json_value *CServerBrowser::LoadDDNetInfo()
 
 void CServerBrowser::LoadDDNetInfoJson()
 {
-	void *pBuf;
-	unsigned Length;
-	if(!m_pStorage->ReadFile(DDNET_INFO_FILE, IStorage::TYPE_SAVE, &pBuf, &Length))
+	// bestclient
+	IOHANDLE File = m_pStorage->OpenFile(DDNET_INFO_FILE, IOFLAG_READ, IStorage::TYPE_SAVE);
+	if(!File)
+		return;
+	const int64_t Length = io_length(File);
+	if(Length <= 0 || Length > MAX_DDNET_INFO_SIZE)
 	{
-		// Keep old info if available
+		io_close(File);
 		return;
 	}
+	auto *pBuf = static_cast<char *>(malloc(Length + 1));
+	const bool Success = pBuf && io_read(File, pBuf, Length + 1) == Length;
+	io_close(File);
+	if(!Success)
+	{
+		free(pBuf);
+		return;
+	}
+	pBuf[Length] = '\0';
+	// bestclient
 
 	m_DDNetInfoSha256 = sha256(pBuf, Length);
 
 	json_value_free(m_pDDNetInfo);
 	json_settings JsonSettings{};
+	// bestclient
+	JsonSettings.max_memory = 128 * 1024 * 1024;
 	char aError[256];
-	m_pDDNetInfo = JsonParseEx(&JsonSettings, static_cast<json_char *>(pBuf), Length, aError);
+	m_pDDNetInfo = JsonParseEx(&JsonSettings, pBuf, Length, aError);
+	// bestclient
 	free(pBuf);
 
 	if(m_pDDNetInfo == nullptr)
@@ -1615,7 +1634,7 @@ void CServerBrowser::LoadDDNetServers()
 			continue;
 		}
 		const json_value &Id = Community["id"];
-		if(Id.type != json_string)
+		if(Id.type != json_string || Id.u.string.length >= CServerInfo::MAX_COMMUNITY_ID_LENGTH || Id.u.string.length != (unsigned)str_length(Id.u.string.ptr)) // bestclient
 		{
 			log_error("serverbrowser", "invalid community id (CommunityIndex=%d)", (int)CommunityIndex);
 			continue;
@@ -1749,6 +1768,7 @@ void CServerBrowser::SetBestClientPlayers(const std::vector<CBestClientPlayerEnt
 		Flags.m_Developer = Flags.m_Developer || Entry.m_Developer;
 		Flags.m_Fake = Flags.m_Fake || Entry.m_Fake;
 		Flags.m_Light = Flags.m_Light || Entry.m_Light;
+		Flags.m_Ego = Flags.m_Ego || Entry.m_Ego; // bestclient
 	}
 
 	for(CServerEntry *pEntry : m_vpServerlist)
@@ -1765,13 +1785,16 @@ void CServerBrowser::UpdateServerBestClients(CServerInfo *pInfo) const
 	pInfo->m_HasBestClientPlayers = false;
 	pInfo->m_NumBestClientDeveloperPlayers = 0;
 	pInfo->m_HasBestClientDeveloperPlayers = false;
+	pInfo->m_NumBestClientOriginalPlayers = 0; // bestclient
 	pInfo->m_NumBestClientLightPlayers = 0;
+	pInfo->m_NumBestClientEgoPlayers = 0; // bestclient
 	for(auto &Client : pInfo->m_vClients)
 	{
 		Client.m_BestClient = false;
 		Client.m_BestClientDeveloper = false;
 		Client.m_BestClientFake = false;
 		Client.m_BestClientLight = false;
+		Client.m_BestClientEgo = false; // bestclient
 	}
 
 	std::vector<const std::unordered_map<std::string, CBestClientBrowserFlags> *> vpAddressMatches;
@@ -1799,14 +1822,22 @@ void CServerBrowser::UpdateServerBestClients(CServerInfo *pInfo) const
 			Client.m_BestClientDeveloper = Client.m_BestClientDeveloper || PlayerIt->second.m_Developer;
 			Client.m_BestClientFake = Client.m_BestClientFake || PlayerIt->second.m_Fake;
 			Client.m_BestClientLight = Client.m_BestClientLight || PlayerIt->second.m_Light;
+			Client.m_BestClientEgo = Client.m_BestClientEgo || PlayerIt->second.m_Ego; // bestclient
 		}
 		if(Client.m_BestClient)
 		{
 			pInfo->m_NumBestClientPlayers++;
 			if(Client.m_BestClientDeveloper)
 				pInfo->m_NumBestClientDeveloperPlayers++;
-			if(Client.m_BestClientLight)
-				pInfo->m_NumBestClientLightPlayers++;
+			else if(!Client.m_BestClientFake) // bestclient
+			{
+				if(Client.m_BestClientEgo)
+					pInfo->m_NumBestClientEgoPlayers++;
+				else if(Client.m_BestClientLight)
+					pInfo->m_NumBestClientLightPlayers++;
+				else
+					pInfo->m_NumBestClientOriginalPlayers++;
+			} // bestclient
 		}
 	}
 

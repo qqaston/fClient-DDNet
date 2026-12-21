@@ -19,27 +19,30 @@
 
 namespace
 {
-bool IsFrozen(const CGameClient::CClientData &Client, int CurTick)
-{
-	return Client.m_DeepFrozen || Client.m_LiveFrozen || (Client.m_FreezeEnd != 0 && Client.m_FreezeEnd > CurTick);
-}
+	bool IsFrozen(const CGameClient *pGameClient, int Id, int CurTick)
+	{
+		if(pGameClient->m_FastPractice.IsPracticeParticipant(Id))
+			return pGameClient->ViewFrozen(Id) || pGameClient->m_aClients[Id].m_Predicted.m_LiveFrozen;
+		const auto &Client = pGameClient->m_aClients[Id];
+		return Client.m_DeepFrozen || Client.m_LiveFrozen || (Client.m_FreezeEnd != 0 && Client.m_FreezeEnd > CurTick);
+	}
 
-bool RenderLivePlayerIcon(CGameClient *pGameClient, int ClientId, vec2 Pos, float Size, float Alpha, const CTeeRenderInfo *pRenderInfoOverride)
-{
-	if(!in_range(ClientId, MAX_CLIENTS - 1) || !pGameClient->m_Snap.m_apPlayerInfos[ClientId] || !pGameClient->m_Snap.m_aCharacters[ClientId].m_Active)
-		return false;
+	bool RenderLivePlayerIcon(CGameClient *pGameClient, int ClientId, vec2 Pos, float Size, float Alpha, const CTeeRenderInfo *pRenderInfoOverride)
+	{
+		if(!in_range(ClientId, MAX_CLIENTS - 1) || !pGameClient->m_Snap.m_apPlayerInfos[ClientId] || !pGameClient->ViewCharacter(ClientId).m_Active)
+			return false;
 
-	CTeeRenderInfo RenderInfo = pRenderInfoOverride ? *pRenderInfoOverride : pGameClient->m_aClients[ClientId].m_RenderInfo;
-	RenderInfo.m_Size = Size;
-	const CNetObj_Character &Player = pGameClient->m_aClients[ClientId].m_RenderCur;
-	const CNetObj_Character &Prev = pGameClient->m_aClients[ClientId].m_RenderPrev;
-	const float Intra = pGameClient->m_aClients[ClientId].m_IsPredicted ? pGameClient->Client()->PredIntraGameTick(g_Config.m_ClDummy) : pGameClient->Client()->IntraGameTick(g_Config.m_ClDummy);
-	const float Angle = pGameClient->m_Players.GetPlayerTargetAngle(&Prev, &Player, ClientId, Intra);
-	RenderInfo.m_GotAirJump = !(Player.m_Jumped & 2);
-	RenderInfo.m_FeetFlipped = false;
-	pGameClient->RenderTools()->RenderTee(CAnimState::GetIdle(), &RenderInfo, Player.m_Emote, direction(Angle), Pos, Alpha);
-	return true;
-}
+		CTeeRenderInfo RenderInfo = pRenderInfoOverride ? *pRenderInfoOverride : pGameClient->m_BestClient.TeeRenderInfoForClient(ClientId);
+		RenderInfo.m_Size = Size;
+		const CNetObj_Character &Player = pGameClient->m_aClients[ClientId].m_RenderCur;
+		const CNetObj_Character &Prev = pGameClient->m_aClients[ClientId].m_RenderPrev;
+		const float Intra = pGameClient->m_aClients[ClientId].m_IsPredicted ? pGameClient->Client()->PredIntraGameTick(g_Config.m_ClDummy) : pGameClient->Client()->IntraGameTick(g_Config.m_ClDummy);
+		const float Angle = pGameClient->m_Players.GetPlayerTargetAngle(&Prev, &Player, ClientId, Intra);
+		RenderInfo.m_GotAirJump = !(Player.m_Jumped & 2);
+		RenderInfo.m_FeetFlipped = false;
+		pGameClient->RenderTools()->RenderTee(CAnimState::GetIdle(), &RenderInfo, Player.m_Emote, direction(Angle), Pos, Alpha);
+		return true;
+	}
 }
 
 void CornerIndicator::Render(CGameClient *pGameClient)
@@ -50,7 +53,7 @@ void CornerIndicator::Render(CGameClient *pGameClient)
 		return;
 
 	const int LocalId = pGameClient->m_Snap.m_LocalClientId;
-	if(LocalId < 0 || pGameClient->m_Snap.m_SpecInfo.m_Active || !pGameClient->m_Snap.m_aCharacters[LocalId].m_Active)
+	if(LocalId < 0 || pGameClient->ViewSpecInfo().m_Active || !pGameClient->ViewCharacter(LocalId).m_Active)
 		return;
 
 	const int LocalTeam = pGameClient->m_Teams.Team(LocalId);
@@ -58,7 +61,7 @@ void CornerIndicator::Render(CGameClient *pGameClient)
 		return;
 
 	const int CurTick = pGameClient->Client()->GameTick(g_Config.m_ClDummy);
-	const bool LocalAlive = !IsFrozen(pGameClient->m_aClients[LocalId], CurTick);
+	const bool LocalAlive = !IsFrozen(pGameClient, LocalId, CurTick);
 
 	struct SIndicatorEntry
 	{
@@ -73,13 +76,13 @@ void CornerIndicator::Render(CGameClient *pGameClient)
 	{
 		if(i == LocalId || !pGameClient->m_Snap.m_apPlayerInfos[i] || pGameClient->m_Teams.Team(i) != LocalTeam)
 			continue;
-		if(!pGameClient->m_Snap.m_aCharacters[i].m_Active)
+		if(!pGameClient->ViewCharacter(i).m_Active)
 			continue;
 
 		SIndicatorEntry Entry;
 		Entry.m_ClientId = i;
 		Entry.m_Pos = pGameClient->m_aClients[i].m_RenderPos;
-		Entry.m_Frozen = IsFrozen(pGameClient->m_aClients[i], CurTick);
+		Entry.m_Frozen = IsFrozen(pGameClient, i, CurTick);
 		if(!Entry.m_Frozen)
 			AnyOtherAlive = true;
 		aIndicators[Num++] = Entry;
@@ -168,7 +171,7 @@ void CornerIndicator::Render(CGameClient *pGameClient)
 		}
 
 		const int ClientId = aIndicators[i].m_ClientId;
-		CTeeRenderInfo TeeInfo = pGameClient->m_aClients[ClientId].m_RenderInfo;
+		CTeeRenderInfo TeeInfo = pGameClient->m_BestClient.TeeRenderInfoForClient(ClientId);
 		if(g_Config.m_BcCornerIndicatorNinjaFrozen && aIndicators[i].m_Frozen)
 		{
 			const auto &pNinja = pGameClient->m_Players.NinjaTeeRenderInfo();

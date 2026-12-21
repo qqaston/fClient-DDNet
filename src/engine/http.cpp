@@ -16,6 +16,13 @@
 
 #include <algorithm>
 
+// bestclient
+bool IHttpRequest::DebugHttp() const
+{
+	return g_Config.m_DbgHttp && m_LogProgress != HTTPLOG::SENSITIVE;
+}
+// bestclient
+
 IHttpRequest::IHttpRequest(const char *pUrl)
 {
 	str_copy(m_aUrl, pUrl);
@@ -279,7 +286,9 @@ size_t IHttpRequest::OnData(const char *pData, size_t DataSize)
 {
 	// Need to check for the maximum response size here as implementation may not support it,
 	// e.g. curl can only guarantee it if the server sets a Content-Length header.
-	if(m_MaxResponseSize >= 0 && m_ResponseLength + DataSize > (uint64_t)m_MaxResponseSize)
+	// bestclient
+	if(DataSize > UINT64_MAX - m_ResponseLength || (m_WriteToMemory && m_ResponseLength + DataSize > SIZE_MAX) ||
+		(m_MaxResponseSize >= 0 && m_ResponseLength + DataSize > (uint64_t)m_MaxResponseSize)) // bestclient
 	{
 		return 0;
 	}
@@ -298,12 +307,19 @@ size_t IHttpRequest::OnData(const char *pData, size_t DataSize)
 		size_t NewBufferSize = std::max((size_t)1024, m_BufferSize);
 		while(m_ResponseLength + DataSize > NewBufferSize)
 		{
+			// bestclient
+			if(NewBufferSize > SIZE_MAX / 2)
+				return 0;
 			NewBufferSize *= 2;
 		}
 		if(NewBufferSize != m_BufferSize)
 		{
-			m_pBuffer = (unsigned char *)realloc(m_pBuffer, NewBufferSize);
+			auto *pNewBuffer = static_cast<unsigned char *>(realloc(m_pBuffer, NewBufferSize));
+			if(!pNewBuffer)
+				return 0;
+			m_pBuffer = pNewBuffer;
 			m_BufferSize = NewBufferSize;
+			// bestclient
 		}
 		mem_copy(m_pBuffer + m_ResponseLength, pData, DataSize);
 	}
@@ -322,7 +338,9 @@ void IHttpRequest::OnCompletionInternal(EHttpState State)
 		m_ActualSha256 = sha256_finish(&m_ActualSha256Ctx);
 		if(m_ExpectedSha256.has_value() && m_ActualSha256.value() != m_ExpectedSha256.value())
 		{
-			if(g_Config.m_DbgHttp || m_LogProgress >= HTTPLOG::FAILURE)
+			// bestclient
+			if(DebugHttp() || m_LogProgress >= HTTPLOG::FAILURE)
+			// bestclient
 			{
 				char aActualSha256[SHA256_MAXSTRSIZE];
 				sha256_str(m_ActualSha256.value(), aActualSha256, sizeof(aActualSha256));

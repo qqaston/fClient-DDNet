@@ -1,18 +1,17 @@
 /* Copyright © 2026 BestProject Team */
 #include "hookgrip.h"
 
-#include <base/time.h>
+#include "own_tee.h"
 
-#include <cmath>
+#include <base/time.h>
 
 #include <engine/shared/config.h>
 
 #include <game/client/gameclient.h>
-
-#include "own_tee.h"
 #include <game/gamecore.h>
 
 #include <algorithm>
+#include <cmath>
 
 ColorRGBA FgfRainbow(float Hue, float Lightness)
 {
@@ -56,7 +55,7 @@ void CHookGripTracker::Update(CGameClient *pGameClient, float Passed, float Char
 		const CNetObj_Character &Prev = ClientData.m_RenderPrev;
 
 		const bool Shown = BcIsOwnTee(pGameClient, i);
-		const bool Gripping = Shown && pGameClient->m_Snap.m_aCharacters[i].m_Active &&
+		const bool Gripping = Shown && pGameClient->ViewCharacter(i).m_Active &&
 				      Cur.m_HookState == HOOK_GRABBED && Cur.m_HookedPlayer == -1;
 
 		if(Gripping)

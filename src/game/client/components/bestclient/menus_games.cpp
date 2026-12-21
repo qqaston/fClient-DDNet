@@ -1,6 +1,4 @@
 /* Copyright © 2026 BestProject Team */
-#include <game/client/components/menus.h>
-
 #include <base/math.h>
 #include <base/time.h>
 
@@ -11,6 +9,7 @@
 #include <engine/shared/localization.h>
 #include <engine/textrender.h>
 
+#include <game/client/components/menus.h>
 #include <game/client/ui.h>
 #include <game/localization.h>
 
@@ -31,7 +30,6 @@ namespace
 	constexpr float LINE_SIZE = 20.0f;
 	constexpr float HEADLINE_FONT_SIZE = 20.0f;
 	constexpr float MARGIN_SMALL = 5.0f;
-
 
 	enum EFunGame
 	{
@@ -74,8 +72,8 @@ namespace
 			return;
 		for(int i = (int)vValues.size() - 1; i > 0; --i)
 		{
-			const int j = rand() % (i + 1);
-			std::swap(vValues[i], vValues[j]);
+			const int J = rand() % (i + 1);
+			std::swap(vValues[i], vValues[J]);
 		}
 	}
 
@@ -128,7 +126,6 @@ void CMenus::RenderSettingsBestClientFun(CUIRect MainView)
 	static CButtonContainer s_aGameButtons[NUM_FUN_GAMES];
 	const float AnimTime = time_get() / (float)time_freq();
 
-
 	const float BtnGap = MARGIN_SMALL;
 	const float BtnW = (MainView.w - BtnGap * (NUM_FUN_GAMES - 1)) / (float)NUM_FUN_GAMES;
 	const float BtnH = std::min(BtnW, 95.0f);
@@ -167,7 +164,8 @@ void CMenus::RenderSettingsBestClientFun(CUIRect MainView)
 			IconArea.y = BtnY + (Active ? sinf(AnimTime * 5.2f + i) * 1.2f : 0.0f);
 			IconArea.w = BtnW;
 			IconArea.h = BtnH * 0.60f;
-			const ColorRGBA IconColor = Active ? ColorRGBA(0.95f, 0.95f, 0.95f, 0.95f) : Hovered ? ColorRGBA(0.92f, 0.92f, 0.92f, 0.85f) : ColorRGBA(0.80f, 0.80f, 0.85f, 0.72f);
+			const ColorRGBA IconColor = Active ? ColorRGBA(0.95f, 0.95f, 0.95f, 0.95f) : Hovered ? ColorRGBA(0.92f, 0.92f, 0.92f, 0.85f) :
+													       ColorRGBA(0.80f, 0.80f, 0.85f, 0.72f);
 			RenderIconLabel(IconArea, s_aGames[i].m_pIcon, IconArea.h * 0.72f, TEXTALIGN_MC, &IconColor);
 
 			CUIRect NameArea;
@@ -257,7 +255,7 @@ void CMenus::RenderSettingsBestClientFun(CUIRect MainView)
 			s_Snake.m_Score = 0;
 			const ivec2 Start(s_Snake.m_BoardW / 2, s_Snake.m_BoardH / 2);
 			for(int i = 0; i < 3; ++i)
-				s_Snake.m_Body.push_back(ivec2(Start.x - i, Start.y));
+				s_Snake.m_Body.emplace_back(Start.x - i, Start.y);
 			PlaceFood();
 		};
 
@@ -296,11 +294,11 @@ void CMenus::RenderSettingsBestClientFun(CUIRect MainView)
 		Board.y = BoardArea.y + (BoardArea.h - Board.h) / 2.0f;
 
 		const bool AnyKey = Input()->KeyPress(KEY_UP) || Input()->KeyPress(KEY_W) ||
-			Input()->KeyPress(KEY_DOWN) || Input()->KeyPress(KEY_S) ||
-			Input()->KeyPress(KEY_LEFT) || Input()->KeyPress(KEY_A) ||
-			Input()->KeyPress(KEY_RIGHT) || Input()->KeyPress(KEY_D) ||
-			Input()->KeyPress(KEY_SPACE) || Input()->KeyPress(KEY_RETURN) || Input()->KeyPress(KEY_KP_ENTER) ||
-			(Ui()->MouseButtonClicked(0) && Ui()->MouseInside(&Board));
+				    Input()->KeyPress(KEY_DOWN) || Input()->KeyPress(KEY_S) ||
+				    Input()->KeyPress(KEY_LEFT) || Input()->KeyPress(KEY_A) ||
+				    Input()->KeyPress(KEY_RIGHT) || Input()->KeyPress(KEY_D) ||
+				    Input()->KeyPress(KEY_SPACE) || Input()->KeyPress(KEY_RETURN) || Input()->KeyPress(KEY_KP_ENTER) ||
+				    (Ui()->MouseButtonClicked(0) && Ui()->MouseInside(&Board));
 
 		if(s_Snake.m_Waiting)
 		{
@@ -493,13 +491,13 @@ void CMenus::RenderSettingsBestClientFun(CUIRect MainView)
 					if(s_Mines.m_vBoard[Idx(x, y)] == -1)
 						continue;
 					int Count = 0;
-					for(int ny = y - 1; ny <= y + 1; ++ny)
+					for(int Ny = y - 1; Ny <= y + 1; ++Ny)
 					{
-						for(int nx = x - 1; nx <= x + 1; ++nx)
+						for(int Nx = x - 1; Nx <= x + 1; ++Nx)
 						{
-							if(nx < 0 || ny < 0 || nx >= s_Mines.m_W || ny >= s_Mines.m_H)
+							if(Nx < 0 || Ny < 0 || Nx >= s_Mines.m_W || Ny >= s_Mines.m_H)
 								continue;
-							if(s_Mines.m_vBoard[Idx(nx, ny)] == -1)
+							if(s_Mines.m_vBoard[Idx(Nx, Ny)] == -1)
 								Count++;
 						}
 					}
@@ -518,7 +516,7 @@ void CMenus::RenderSettingsBestClientFun(CUIRect MainView)
 
 			std::vector<ivec2> vStack;
 			vStack.reserve(s_Mines.m_W * s_Mines.m_H);
-			vStack.push_back(ivec2(StartX, StartY));
+			vStack.emplace_back(StartX, StartY);
 			while(!vStack.empty())
 			{
 				const ivec2 Cell = vStack.back();
@@ -540,10 +538,10 @@ void CMenus::RenderSettingsBestClientFun(CUIRect MainView)
 				s_Mines.m_RevealedCount++;
 				if(s_Mines.m_vBoard[CurIdx] != 0)
 					continue;
-				for(int ny = Y - 1; ny <= Y + 1; ++ny)
-					for(int nx = X - 1; nx <= X + 1; ++nx)
-						if(nx != X || ny != Y)
-							vStack.push_back(ivec2(nx, ny));
+				for(int Ny = Y - 1; Ny <= Y + 1; ++Ny)
+					for(int Nx = X - 1; Nx <= X + 1; ++Nx)
+						if(Nx != X || Ny != Y)
+							vStack.emplace_back(Nx, Ny);
 			}
 		};
 
@@ -606,17 +604,17 @@ void CMenus::RenderSettingsBestClientFun(CUIRect MainView)
 				{
 					int FlaggedNeighbors = 0;
 					std::vector<ivec2> vHiddenNeighbors;
-					for(int ny = HoverY - 1; ny <= HoverY + 1; ++ny)
+					for(int Ny = HoverY - 1; Ny <= HoverY + 1; ++Ny)
 					{
-						for(int nx = HoverX - 1; nx <= HoverX + 1; ++nx)
+						for(int Nx = HoverX - 1; Nx <= HoverX + 1; ++Nx)
 						{
-							if(nx < 0 || ny < 0 || nx >= s_Mines.m_W || ny >= s_Mines.m_H || (nx == HoverX && ny == HoverY))
+							if(Nx < 0 || Ny < 0 || Nx >= s_Mines.m_W || Ny >= s_Mines.m_H || (Nx == HoverX && Ny == HoverY))
 								continue;
-							const int NIdx = Idx(nx, ny);
+							const int NIdx = Idx(Nx, Ny);
 							if(s_Mines.m_vFlagged[NIdx])
 								FlaggedNeighbors++;
 							else if(!s_Mines.m_vRevealed[NIdx])
-								vHiddenNeighbors.push_back(ivec2(nx, ny));
+								vHiddenNeighbors.emplace_back(Nx, Ny);
 						}
 					}
 					if(FlaggedNeighbors == s_Mines.m_vBoard[HoverIdx])
@@ -649,13 +647,13 @@ void CMenus::RenderSettingsBestClientFun(CUIRect MainView)
 			{
 				int FlaggedNeighbors = 0;
 				std::vector<int> vHidden;
-				for(int ny = HoverY - 1; ny <= HoverY + 1; ++ny)
+				for(int Ny = HoverY - 1; Ny <= HoverY + 1; ++Ny)
 				{
-					for(int nx = HoverX - 1; nx <= HoverX + 1; ++nx)
+					for(int Nx = HoverX - 1; Nx <= HoverX + 1; ++Nx)
 					{
-						if(nx < 0 || ny < 0 || nx >= s_Mines.m_W || ny >= s_Mines.m_H || (nx == HoverX && ny == HoverY))
+						if(Nx < 0 || Ny < 0 || Nx >= s_Mines.m_W || Ny >= s_Mines.m_H || (Nx == HoverX && Ny == HoverY))
 							continue;
-						const int NIdx = Idx(nx, ny);
+						const int NIdx = Idx(Nx, Ny);
 						if(s_Mines.m_vFlagged[NIdx])
 							FlaggedNeighbors++;
 						else if(!s_Mines.m_vRevealed[NIdx])
@@ -775,12 +773,10 @@ void CMenus::RenderSettingsBestClientFun(CUIRect MainView)
 			float m_AnimStart = 0.0f;
 			float m_AnimDuration = 0.18f;
 
-
 			bool m_WhiteKingSideCastle = true;
 			bool m_WhiteQueenSideCastle = true;
 			bool m_BlackKingSideCastle = true;
 			bool m_BlackQueenSideCastle = true;
-
 
 			int m_EnPassantColumn = -1;
 
@@ -797,23 +793,19 @@ void CMenus::RenderSettingsBestClientFun(CUIRect MainView)
 		auto MakeStateKey = [&](const auto &Board) {
 			std::string Key;
 
-
 			for(int Y = 0; Y < 8; ++Y)
 				for(int X = 0; X < 8; ++X)
 					Key += Board[Y][X];
 
-
 			Key += s_Chess.m_WhiteTurn ? 'w' : 'b';
-
 
 			Key += s_Chess.m_WhiteKingSideCastle ? 'K' : '-';
 			Key += s_Chess.m_WhiteQueenSideCastle ? 'Q' : '-';
 			Key += s_Chess.m_BlackKingSideCastle ? 'k' : '-';
 			Key += s_Chess.m_BlackQueenSideCastle ? 'q' : '-';
 
-
 			if(s_Chess.m_EnPassantColumn != -1)
-				Key += ('a' + s_Chess.m_EnPassantColumn);
+				Key += static_cast<char>('a' + s_Chess.m_EnPassantColumn);
 			else
 				Key += '-';
 
@@ -1085,7 +1077,6 @@ void CMenus::RenderSettingsBestClientFun(CUIRect MainView)
 			if(!IsBasicMoveValid)
 				return false;
 
-
 			TChessBoard TempBoard = CopyChessBoardFrom(Board);
 			TempBoard[ToY][ToX] = Piece;
 			TempBoard[FromY][FromX] = '.';
@@ -1207,10 +1198,8 @@ void CMenus::RenderSettingsBestClientFun(CUIRect MainView)
 			Board[Move.m_ToY][Move.m_ToX] = MovingPiece;
 			Board[Move.m_FromY][Move.m_FromX] = '.';
 
-
 			if(Upper == 'P' && (Move.m_ToY == 0 || Move.m_ToY == 7))
 				Board[Move.m_ToY][Move.m_ToX] = IsWhitePiece(MovingPiece) ? 'Q' : 'q';
-
 
 			if(Upper == 'K' && abs(Move.m_ToX - Move.m_FromX) == 2)
 			{
@@ -1220,7 +1209,6 @@ void CMenus::RenderSettingsBestClientFun(CUIRect MainView)
 				Board[Move.m_FromY][RookToX] = Board[Move.m_FromY][RookFromX];
 				Board[Move.m_FromY][RookFromX] = '.';
 			}
-
 
 			if(Upper == 'P' && Move.m_FromX != Move.m_ToX && CapturedPiece == '.')
 			{
@@ -1235,7 +1223,6 @@ void CMenus::RenderSettingsBestClientFun(CUIRect MainView)
 		};
 
 		auto EvaluateBoard = [&](const TChessBoard &Board) {
-
 			static const int s_aPstP[64] = {
 				0, 0, 0, 0, 0, 0, 0, 0,
 				50, 50, 50, 50, 50, 50, 50, 50,
@@ -1341,7 +1328,6 @@ void CMenus::RenderSettingsBestClientFun(CUIRect MainView)
 					int Local = Material + Pst;
 					if(Upper == 'P')
 					{
-
 						Local += White ? (6 - y) * 4 : (y - 1) * 4;
 					}
 					Score += White ? -Local : Local;
@@ -1352,7 +1338,6 @@ void CMenus::RenderSettingsBestClientFun(CUIRect MainView)
 				return -1000000;
 			if(!WhiteKingAlive)
 				return 1000000;
-
 
 			const int MaterialDiff = BlackMaterial - WhiteMaterial;
 			if(MaterialDiff > 200)
@@ -1386,7 +1371,7 @@ void CMenus::RenderSettingsBestClientFun(CUIRect MainView)
 			OrderMovesForSearch(RootBoard, vRootMoves);
 
 			constexpr int INF = 10000000;
-			constexpr int SEARCH_DEPTH = 3;
+			constexpr int SearchDepth = 3;
 
 			std::function<int(const TChessBoard &, int, int, int, bool)> Minimax =
 				[&](const TChessBoard &Board, int Depth, int Alpha, int Beta, bool MaximizingBlack) -> int {
@@ -1398,7 +1383,7 @@ void CMenus::RenderSettingsBestClientFun(CUIRect MainView)
 				if(vMoves.empty())
 				{
 					if(IsCheckOnBoard(Board, WhiteToMove))
-						return MaximizingBlack ? -INF + (SEARCH_DEPTH - Depth) : INF - (SEARCH_DEPTH - Depth);
+						return MaximizingBlack ? -INF + (SearchDepth - Depth) : INF - (SearchDepth - Depth);
 					return 0;
 				}
 
@@ -1442,8 +1427,7 @@ void CMenus::RenderSettingsBestClientFun(CUIRect MainView)
 				if(CapturedByBot == 'K')
 					Score = INF;
 				else
-					Score = Minimax(AfterBot, SEARCH_DEPTH - 1, -INF, INF, false);
-
+					Score = Minimax(AfterBot, SearchDepth - 1, -INF, INF, false);
 
 				if(Score > BestScore + 8)
 				{
@@ -1500,7 +1484,6 @@ void CMenus::RenderSettingsBestClientFun(CUIRect MainView)
 					s_Chess.m_BlackKingSideCastle = false;
 			}
 
-
 			if(CapturedPiece == 'R' && Move.m_ToX == 0 && Move.m_ToY == 7)
 				s_Chess.m_WhiteQueenSideCastle = false;
 			else if(CapturedPiece == 'R' && Move.m_ToX == 7 && Move.m_ToY == 7)
@@ -1515,14 +1498,12 @@ void CMenus::RenderSettingsBestClientFun(CUIRect MainView)
 				const bool WhitePawn = IsWhitePiece(MovingPiece);
 				bool CanEnPassant = false;
 
-
 				if(Move.m_ToX > 0)
 				{
 					const char LeftPiece = s_Chess.m_aBoard[Move.m_ToY][Move.m_ToX - 1];
 					if((char)toupper((unsigned char)LeftPiece) == 'P' && IsWhitePiece(LeftPiece) != WhitePawn)
 						CanEnPassant = true;
 				}
-
 
 				if(Move.m_ToX < 7)
 				{
@@ -1550,7 +1531,6 @@ void CMenus::RenderSettingsBestClientFun(CUIRect MainView)
 
 			const std::string Key = MakeStateKey(s_Chess.m_aBoard);
 			s_Chess.m_RepetitionTable[Key]++;
-
 
 			if(IsCheckmateOnBoard(s_Chess.m_aBoard, s_Chess.m_WhiteTurn))
 			{
@@ -2033,9 +2013,9 @@ void CMenus::RenderSettingsBestClientFun(CUIRect MainView)
 
 		{
 			const bool AnyKey = Input()->KeyPress(KEY_W) || Input()->KeyPress(KEY_S) ||
-				Input()->KeyPress(KEY_UP) || Input()->KeyPress(KEY_DOWN) ||
-				Input()->KeyPress(KEY_SPACE) || Input()->KeyPress(KEY_RETURN) || Input()->KeyPress(KEY_KP_ENTER) ||
-				(Ui()->MouseButtonClicked(0) && Ui()->MouseInside(&Arena));
+					    Input()->KeyPress(KEY_UP) || Input()->KeyPress(KEY_DOWN) ||
+					    Input()->KeyPress(KEY_SPACE) || Input()->KeyPress(KEY_RETURN) || Input()->KeyPress(KEY_KP_ENTER) ||
+					    (Ui()->MouseButtonClicked(0) && Ui()->MouseInside(&Arena));
 			if(s_Pong.m_Waiting && AnyKey)
 			{
 				s_Pong.m_Waiting = false;
@@ -2087,7 +2067,7 @@ void CMenus::RenderSettingsBestClientFun(CUIRect MainView)
 			const float PaddleW = 0.015f;
 			if(s_Pong.m_BallVel.x < 0.0f && s_Pong.m_BallPos.x - BallRadius <= PaddleXLeft + PaddleW)
 			{
-				if(fabs(s_Pong.m_BallPos.y - s_Pong.m_PlayerY) <= PaddleHalf)
+				if(std::fabs(s_Pong.m_BallPos.y - s_Pong.m_PlayerY) <= PaddleHalf)
 				{
 					s_Pong.m_BallPos.x = PaddleXLeft + PaddleW + BallRadius;
 					const float HitFactor = (s_Pong.m_BallPos.y - s_Pong.m_PlayerY) / PaddleHalf;
@@ -2097,7 +2077,7 @@ void CMenus::RenderSettingsBestClientFun(CUIRect MainView)
 			}
 			if(s_Pong.m_BallVel.x > 0.0f && s_Pong.m_BallPos.x + BallRadius >= PaddleXRight - PaddleW)
 			{
-				if(fabs(s_Pong.m_BallPos.y - s_Pong.m_BotY) <= PaddleHalf)
+				if(std::fabs(s_Pong.m_BallPos.y - s_Pong.m_BotY) <= PaddleHalf)
 				{
 					s_Pong.m_BallPos.x = PaddleXRight - PaddleW - BallRadius;
 					const float HitFactor = (s_Pong.m_BallPos.y - s_Pong.m_BotY) / PaddleHalf;
@@ -2310,7 +2290,7 @@ void CMenus::RenderSettingsBestClientFun(CUIRect MainView)
 
 					const float PaddleY = 0.90f;
 					const float PaddleHalfW = s_Brick.m_PaddleW * 0.5f;
-					if(s_Brick.m_BallVel.y > 0.0f && s_Brick.m_BallPos.y + BallRadius >= PaddleY && s_Brick.m_BallPos.y + BallRadius <= PaddleY + 0.03f && fabs(s_Brick.m_BallPos.x - s_Brick.m_PaddleX) <= PaddleHalfW + BallRadius)
+					if(s_Brick.m_BallVel.y > 0.0f && s_Brick.m_BallPos.y + BallRadius >= PaddleY && s_Brick.m_BallPos.y + BallRadius <= PaddleY + 0.03f && std::fabs(s_Brick.m_BallPos.x - s_Brick.m_PaddleX) <= PaddleHalfW + BallRadius)
 					{
 						s_Brick.m_BallPos.y = PaddleY - BallRadius;
 						const float Hit = (s_Brick.m_BallPos.x - s_Brick.m_PaddleX) / std::max(0.01f, PaddleHalfW);
@@ -2339,7 +2319,7 @@ void CMenus::RenderSettingsBestClientFun(CUIRect MainView)
 							const float CellCY = BricksY + (BY + 0.5f) * CellH;
 							const float NX = (s_Brick.m_BallPos.x - CellCX) / std::max(0.001f, CellW);
 							const float NY = (s_Brick.m_BallPos.y - CellCY) / std::max(0.001f, CellH);
-							if(fabs(NX) > fabs(NY))
+							if(std::fabs(NX) > std::fabs(NY))
 								s_Brick.m_BallVel.x *= -1.0f;
 							else
 								s_Brick.m_BallVel.y *= -1.0f;
@@ -2472,17 +2452,15 @@ void CMenus::RenderSettingsBestClientFun(CUIRect MainView)
 			for(int i = 8; i > 0; --i)
 				std::swap(aOrder[i], aOrder[rand() % (i + 1)]);
 
-			for(int i = 0; i < 9; ++i)
-			{
-				const int Num = aOrder[i];
+			return std::ranges::any_of(aOrder, [&](int Num) {
 				if(!IsSafe(aBoard, Row, Col, Num))
-					continue;
+					return false;
 				aBoard[Row][Col] = Num;
 				if(Self(Self, aBoard))
 					return true;
 				aBoard[Row][Col] = 0;
-			}
-			return false;
+				return false;
+			});
 		};
 
 		auto CountSolutions = [&](auto &&Self, int aBoard[9][9], int &Count, int Limit) -> void {
@@ -2556,10 +2534,8 @@ void CMenus::RenderSettingsBestClientFun(CUIRect MainView)
 			s_Sudoku.m_Won = false;
 			s_Sudoku.m_HasConflict = false;
 
-			for(int y = 0; y < 9; ++y)
-				for(int x = 0; x < 9; ++x)
-					s_Sudoku.m_aSolution[y][x] = 0;
-
+			for(auto &aRow : s_Sudoku.m_aSolution)
+				std::ranges::fill(aRow, 0);
 
 			for(int Box = 0; Box < 3; ++Box)
 			{
@@ -2585,7 +2561,7 @@ void CMenus::RenderSettingsBestClientFun(CUIRect MainView)
 			vCells.reserve(81);
 			for(int y = 0; y < 9; ++y)
 				for(int x = 0; x < 9; ++x)
-					vCells.push_back(ivec2(x, y));
+					vCells.emplace_back(x, y);
 			ShuffleVector(vCells);
 
 			int Clues = 81;
@@ -2597,7 +2573,6 @@ void CMenus::RenderSettingsBestClientFun(CUIRect MainView)
 
 				const int Backup = s_Sudoku.m_aGrid[Cell.y][Cell.x];
 				s_Sudoku.m_aGrid[Cell.y][Cell.x] = 0;
-
 
 				bool KeepRemoved = true;
 				if(UniqueFails < 18)
@@ -2723,7 +2698,7 @@ void CMenus::RenderSettingsBestClientFun(CUIRect MainView)
 				Cell.h = CellSize;
 
 				const bool InSelectedBox = s_Sudoku.m_SelectedX >= 0 &&
-					(x / 3) == (s_Sudoku.m_SelectedX / 3) && (y / 3) == (s_Sudoku.m_SelectedY / 3);
+							   (x / 3) == (s_Sudoku.m_SelectedX / 3) && (y / 3) == (s_Sudoku.m_SelectedY / 3);
 				const bool SameRowCol = s_Sudoku.m_SelectedX >= 0 && (x == s_Sudoku.m_SelectedX || y == s_Sudoku.m_SelectedY);
 				ColorRGBA Col = ((x / 3 + y / 3) % 2 == 0) ? ColorRGBA(0.14f, 0.16f, 0.20f, 0.96f) : ColorRGBA(0.11f, 0.13f, 0.17f, 0.96f);
 				if(SameRowCol || InSelectedBox)
@@ -2757,7 +2732,6 @@ void CMenus::RenderSettingsBestClientFun(CUIRect MainView)
 			}
 		}
 
-
 		for(int i = 0; i <= 3; ++i)
 		{
 			CUIRect LineH, LineV;
@@ -2773,7 +2747,6 @@ void CMenus::RenderSettingsBestClientFun(CUIRect MainView)
 			LineV.h = Board.h;
 			LineV.Draw(ColorRGBA(0.75f, 0.82f, 0.95f, 0.55f), IGraphics::CORNER_NONE, 0.0f);
 		}
-
 
 		{
 			CUIRect PadTitle;
@@ -2975,7 +2948,7 @@ void CMenus::RenderSettingsBestClientFun(CUIRect MainView)
 		Ui()->DoLabel(&BalRect, aBuf, FONT_SIZE, TEXTALIGN_ML);
 		TextRender()->TextColor(TextRender()->DefaultTextColor());
 
-		const int64_t Now = (int64_t)time_timestamp();
+		const int64_t Now = time_timestamp();
 		const int64_t CooldownSec = 60;
 		const int64_t Elapsed = Now - (int64_t)g_Config.m_BcCasinoLastClaim;
 		const bool CanClaim = Elapsed >= CooldownSec;
@@ -3011,7 +2984,6 @@ void CMenus::RenderSettingsBestClientFun(CUIRect MainView)
 					s_Casino.m_MultiplierIdx = m;
 		}
 
-
 		CUIRect BetInfo;
 		Area.HSplitTop(LINE_SIZE, &BetInfo, &Area);
 		Area.HSplitTop(MARGIN_SMALL, nullptr, &Area);
@@ -3025,7 +2997,6 @@ void CMenus::RenderSettingsBestClientFun(CUIRect MainView)
 		TextRender()->TextColor(ColorRGBA(0.85f, 0.85f, 0.85f, 0.8f));
 		Ui()->DoLabel(&BetInfo, aBuf, FONT_SIZE * 0.88f, TEXTALIGN_ML);
 		TextRender()->TextColor(TextRender()->DefaultTextColor());
-
 
 		CUIRect ReelArea;
 		Area.HSplitTop(Area.h - 40.f - MARGIN_SMALL * 2.f, &ReelArea, &Area);
@@ -3042,9 +3013,7 @@ void CMenus::RenderSettingsBestClientFun(CUIRect MainView)
 			Reel.h = ReelArea.h - 8.f;
 
 			const bool Spinning = s_Casino.m_Spinning && !s_Casino.m_aLocked[i];
-			ColorRGBA ReelBg = Spinning
-						   ? ColorRGBA(0.14f, 0.14f, 0.18f, 0.9f)
-						   : ColorRGBA(0.10f, 0.10f, 0.14f, 0.9f);
+			ColorRGBA ReelBg = Spinning ? ColorRGBA(0.14f, 0.14f, 0.18f, 0.9f) : ColorRGBA(0.10f, 0.10f, 0.14f, 0.9f);
 			Reel.Draw(ReelBg, IGraphics::CORNER_ALL, 8.f);
 
 			Ui()->ClipEnable(&Reel);
@@ -3071,7 +3040,6 @@ void CMenus::RenderSettingsBestClientFun(CUIRect MainView)
 
 			if(Spinning)
 			{
-
 				const float Off = s_Casino.m_aScrollY[i] * Reel.h;
 				RenderSym(s_Casino.m_aScrollSym[i], -Reel.h + Off);
 				RenderSym((s_Casino.m_aScrollSym[i] + 1) % 6, Off);
@@ -3093,14 +3061,12 @@ void CMenus::RenderSettingsBestClientFun(CUIRect MainView)
 
 			Ui()->ClipDisable();
 
-
 			if(s_Casino.m_ShowResult && s_Casino.m_Won)
 			{
 				const float Alpha = sinf(AnimTime * 10.f) * 0.15f + 0.25f;
 				Reel.Draw(ColorRGBA(1.f, 0.85f, 0.1f, Alpha), IGraphics::CORNER_ALL, 8.f);
 			}
 		}
-
 
 		if(s_Casino.m_ShowResult)
 		{
@@ -3120,7 +3086,6 @@ void CMenus::RenderSettingsBestClientFun(CUIRect MainView)
 			Ui()->DoLabel(&ResLabel, aBuf, 18.f, TEXTALIGN_MC);
 			TextRender()->TextColor(TextRender()->DefaultTextColor());
 		}
-
 
 		Area.HSplitTop(MARGIN_SMALL, nullptr, &Area);
 		CUIRect SpinBtn;

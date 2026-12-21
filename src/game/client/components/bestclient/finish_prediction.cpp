@@ -9,6 +9,7 @@
 
 #include <engine/graphics.h>
 #include <engine/shared/config.h>
+
 #include <generated/protocol.h>
 #include <generated/protocol7.h>
 
@@ -27,54 +28,54 @@
 
 namespace
 {
-CUIRect PushHudRectFromMusicPlayer(CGameClient *pGameClient, CUIRect Rect, float HudWidth, float HudHeight, bool ForcePreview)
-{
-	if(ForcePreview || pGameClient == nullptr || Rect.w <= 0.0f || Rect.h <= 0.0f)
+	CUIRect PushHudRectFromMusicPlayer(CGameClient *pGameClient, CUIRect Rect, float HudWidth, float HudHeight, bool ForcePreview)
+	{
+		if(ForcePreview || pGameClient == nullptr || Rect.w <= 0.0f || Rect.h <= 0.0f)
+			return Rect;
+
+		const vec2 Offset = pGameClient->m_MusicPlayer.GetHudPushOffsetForRect(Rect, HudWidth, HudHeight, 2.0f);
+		Rect.x += Offset.x;
+		Rect.y += Offset.y;
 		return Rect;
+	}
 
-	const vec2 Offset = pGameClient->m_MusicPlayer.GetHudPushOffsetForRect(Rect, HudWidth, HudHeight, 2.0f);
-	Rect.x += Offset.x;
-	Rect.y += Offset.y;
-	return Rect;
-}
+	void FormatPredictionTime(int64_t Milliseconds, bool ShowMillis, char *pBuf, size_t BufSize)
+	{
+		const int64_t TimeCentiseconds = std::max<int64_t>(0, (Milliseconds + 5) / 10);
+		str_time(TimeCentiseconds, ShowMillis ? ETimeFormat::HOURS_CENTISECS : ETimeFormat::HOURS, pBuf, BufSize);
+	}
 
-void FormatPredictionTime(int64_t Milliseconds, bool ShowMillis, char *pBuf, size_t BufSize)
-{
-	const int64_t TimeCentiseconds = std::max<int64_t>(0, (Milliseconds + 5) / 10);
-	str_time(TimeCentiseconds, ShowMillis ? ETimeFormat::HOURS_CENTISECS : ETimeFormat::HOURS, pBuf, BufSize);
-}
+	bool IsFinishPredictionHardBlocked(int GameTile, int FrontTile)
+	{
+		const auto Hard = [](int Tile) {
+			return Tile == TILE_SOLID || Tile == TILE_NOHOOK || Tile == TILE_DEATH;
+		};
+		return Hard(GameTile) || Hard(FrontTile);
+	}
 
-bool IsFinishPredictionHardBlocked(int GameTile, int FrontTile)
-{
-	const auto Hard = [](int Tile) {
-		return Tile == TILE_SOLID || Tile == TILE_NOHOOK || Tile == TILE_DEATH;
-	};
-	return Hard(GameTile) || Hard(FrontTile);
-}
+	bool IsFinishPredictionFreezeTile(int GameTile, int FrontTile)
+	{
+		const auto Freeze = [](int Tile) {
+			return Tile == TILE_FREEZE || Tile == TILE_DFREEZE;
+		};
+		return Freeze(GameTile) || Freeze(FrontTile);
+	}
 
-bool IsFinishPredictionFreezeTile(int GameTile, int FrontTile)
-{
-	const auto Freeze = [](int Tile) {
-		return Tile == TILE_FREEZE || Tile == TILE_DFREEZE;
-	};
-	return Freeze(GameTile) || Freeze(FrontTile);
-}
+	bool IsFinishPredictionSupportTile(int GameTile, int FrontTile)
+	{
+		const auto Support = [](int Tile) {
+			return Tile == TILE_SOLID || Tile == TILE_NOHOOK ||
+			       Tile == TILE_UNFREEZE || Tile == TILE_DUNFREEZE;
+		};
+		return Support(GameTile) || Support(FrontTile);
+	}
 
-bool IsFinishPredictionSupportTile(int GameTile, int FrontTile)
-{
-	const auto Support = [](int Tile) {
-		return Tile == TILE_SOLID || Tile == TILE_NOHOOK ||
-		       Tile == TILE_UNFREEZE || Tile == TILE_DUNFREEZE;
-	};
-	return Support(GameTile) || Support(FrontTile);
-}
+	constexpr int FINISH_PREDICTION_FREEZE_JUMP_COST = 26;
 
-constexpr int FINISH_PREDICTION_FREEZE_JUMP_COST = 26;
-
-CFastPractice &FinishPredictionFastPractice(CGameClient *pGameClient)
-{
-	return pGameClient->m_FastPractice;
-}
+	CFastPractice &FinishPredictionFastPractice(CGameClient *pGameClient)
+	{
+		return pGameClient->m_FastPractice;
+	}
 } // namespace
 
 void CFinishPrediction::OnReset()
@@ -123,7 +124,7 @@ void CFinishPrediction::OnMessage(int MsgType, void *pRawMsg)
 
 	if(m_RaceStartTick >= 0)
 		m_FinishedRaceTick = m_RaceStartTick;
-	else if(!GameClient()->m_Snap.m_SpecInfo.m_Active)
+	else if(!GameClient()->ViewSpecInfo().m_Active)
 		m_FinishedRaceTick = GameClient()->LastRaceTick();
 	else
 		m_FinishedRaceTick = GetGameInfoRaceStartTick();
@@ -176,11 +177,20 @@ void CFinishPrediction::MarkJumpableFreezeWalls()
 		return;
 
 	static const ivec2 s_aDirs4[] = {
-		{1, 0}, {-1, 0}, {0, 1}, {0, -1},
+		{1, 0},
+		{-1, 0},
+		{0, 1},
+		{0, -1},
 	};
 	static const ivec2 s_aDirs8[] = {
-		{1, 0}, {-1, 0}, {0, 1}, {0, -1},
-		{1, 1}, {1, -1}, {-1, 1}, {-1, -1},
+		{1, 0},
+		{-1, 0},
+		{0, 1},
+		{0, -1},
+		{1, 1},
+		{1, -1},
+		{-1, 1},
+		{-1, -1},
 	};
 
 	std::vector<unsigned char> vIsFreeze(MapSize, 0);
@@ -223,21 +233,21 @@ void CFinishPrediction::MarkJumpableFreezeWalls()
 		while(Head < Queue.size() && VisitedCount < MaxVisit)
 		{
 			const int Cur = Queue[Head++];
-			const int cx = Cur % m_MapWidth;
-			const int cy = Cur / m_MapWidth;
+			const int Cx = Cur % m_MapWidth;
+			const int Cy = Cur / m_MapWidth;
 			for(const ivec2 &Dir : s_aDirs4)
 			{
-				const int nx = cx + Dir.x;
-				const int ny = cy + Dir.y;
-				if(!InBounds(nx, ny))
+				const int Nx = Cx + Dir.x;
+				const int Ny = Cy + Dir.y;
+				if(!InBounds(Nx, Ny))
 					continue;
-				const int nIndex = Idx(nx, ny);
-				if(vVisited[nIndex] || vBasePassable[nIndex] == 0)
+				const int NIndex = Idx(Nx, Ny);
+				if(vVisited[NIndex] || vBasePassable[NIndex] == 0)
 					continue;
-				if(nIndex == GoalIndex)
+				if(NIndex == GoalIndex)
 					return true;
-				vVisited[nIndex] = 1;
-				Queue.push_back(nIndex);
+				vVisited[NIndex] = 1;
+				Queue.push_back(NIndex);
 				++VisitedCount;
 			}
 		}
@@ -246,19 +256,19 @@ void CFinishPrediction::MarkJumpableFreezeWalls()
 
 	for(int Index : vFreezeIndices)
 	{
-		const int x = Index % m_MapWidth;
-		const int y = Index / m_MapWidth;
+		const int X = Index % m_MapWidth;
+		const int Y = Index / m_MapWidth;
 
 		bool HasSupport = false;
 		for(const ivec2 &Dir : s_aDirs8)
 		{
-			const int nx = x + Dir.x;
-			const int ny = y + Dir.y;
-			if(!InBounds(nx, ny))
+			const int Nx = X + Dir.x;
+			const int Ny = Y + Dir.y;
+			if(!InBounds(Nx, Ny))
 				continue;
-			const int nIndex = Idx(nx, ny);
-			const int GameTile = Collision()->GetTileIndex(nIndex);
-			const int FrontTile = Collision()->GetFrontTileIndex(nIndex);
+			const int NIndex = Idx(Nx, Ny);
+			const int GameTile = Collision()->GetTileIndex(NIndex);
+			const int FrontTile = Collision()->GetFrontTileIndex(NIndex);
 			if(IsFinishPredictionSupportTile(GameTile, FrontTile))
 			{
 				HasSupport = true;
@@ -268,10 +278,10 @@ void CFinishPrediction::MarkJumpableFreezeWalls()
 		if(!HasSupport)
 			continue;
 
-		const int East = InBounds(x + 1, y) ? Idx(x + 1, y) : -1;
-		const int West = InBounds(x - 1, y) ? Idx(x - 1, y) : -1;
-		const int South = InBounds(x, y + 1) ? Idx(x, y + 1) : -1;
-		const int North = InBounds(x, y - 1) ? Idx(x, y - 1) : -1;
+		const int East = InBounds(X + 1, Y) ? Idx(X + 1, Y) : -1;
+		const int West = InBounds(X - 1, Y) ? Idx(X - 1, Y) : -1;
+		const int South = InBounds(X, Y + 1) ? Idx(X, Y + 1) : -1;
+		const int North = InBounds(X, Y - 1) ? Idx(X, Y - 1) : -1;
 
 		if((East >= 0 && West >= 0 && vBasePassable[East] && vBasePassable[West]) ||
 			(North >= 0 && South >= 0 && vBasePassable[North] && vBasePassable[South]))
@@ -284,13 +294,13 @@ void CFinishPrediction::MarkJumpableFreezeWalls()
 		int NumWalkable = 0;
 		for(const ivec2 &Dir : s_aDirs4)
 		{
-			const int nx = x + Dir.x;
-			const int ny = y + Dir.y;
-			if(!InBounds(nx, ny))
+			const int Nx = X + Dir.x;
+			const int Ny = Y + Dir.y;
+			if(!InBounds(Nx, Ny))
 				continue;
-			const int nIndex = Idx(nx, ny);
-			if(vBasePassable[nIndex])
-				aWalkable[NumWalkable++] = nIndex;
+			const int NIndex = Idx(Nx, Ny);
+			if(vBasePassable[NIndex])
+				aWalkable[NumWalkable++] = NIndex;
 		}
 		if(NumWalkable < 2)
 			continue;
@@ -528,9 +538,9 @@ float CFinishPrediction::GetStartDistance() const
 
 int CFinishPrediction::GetTrackedClientId() const
 {
-	if(GameClient()->m_Snap.m_SpecInfo.m_Active)
+	if(GameClient()->ViewSpecInfo().m_Active)
 	{
-		const int SpectatorId = GameClient()->m_Snap.m_SpecInfo.m_SpectatorId;
+		const int SpectatorId = GameClient()->ViewSpecInfo().m_SpectatorId;
 		if(SpectatorId <= SPEC_FREEVIEW || SpectatorId >= MAX_CLIENTS)
 			return -1;
 		return SpectatorId;
@@ -701,7 +711,7 @@ bool CFinishPrediction::GetState(SFinishPredictionState &State, bool ForcePrevie
 		m_TrackedClientId = TrackedClientId;
 	}
 
-	const bool Spectating = GameClient()->m_Snap.m_SpecInfo.m_Active;
+	const bool Spectating = GameClient()->ViewSpecInfo().m_Active;
 	if(Spectating)
 	{
 		str_copy(State.m_aPlayerName, GameClient()->m_aClients[TrackedClientId].m_aName, sizeof(State.m_aPlayerName));
@@ -709,7 +719,7 @@ bool CFinishPrediction::GetState(SFinishPredictionState &State, bool ForcePrevie
 	}
 
 	CFastPractice &FastPractice = FinishPredictionFastPractice(GameClient());
-	const bool UsingFastPractice = !Spectating && FastPractice.Active();
+	const bool UsingFastPractice = FastPractice.IsPracticeParticipant(TrackedClientId);
 	if(m_UsingFastPractice != UsingFastPractice)
 	{
 		ResetState();
@@ -721,9 +731,9 @@ bool CFinishPrediction::GetState(SFinishPredictionState &State, bool ForcePrevie
 	vec2 LocalPos(0.0f, 0.0f);
 	bool RaceFinished = m_FinishedRaceTick == RaceStartTick && RaceStartTick >= 0;
 
-	if(Spectating)
+	if(Spectating && !UsingFastPractice)
 	{
-		if(!GameClient()->m_Snap.m_aCharacters[TrackedClientId].m_Active)
+		if(!GameClient()->ViewCharacter(TrackedClientId).m_Active)
 		{
 			m_CachedState = State;
 			m_CachedStateValid = true;
@@ -731,13 +741,13 @@ bool CFinishPrediction::GetState(SFinishPredictionState &State, bool ForcePrevie
 			m_CachedStateTick = CurrentGameTick;
 			return false;
 		}
-		LocalPos = vec2(GameClient()->m_Snap.m_aCharacters[TrackedClientId].m_Cur.m_X,
-			GameClient()->m_Snap.m_aCharacters[TrackedClientId].m_Cur.m_Y);
+		LocalPos = vec2(GameClient()->ViewCharacter(TrackedClientId).m_Cur.m_X,
+			GameClient()->ViewCharacter(TrackedClientId).m_Cur.m_Y);
 	}
 	else if(UsingFastPractice)
 	{
 		CFastPractice::SLocalRaceState PracticeRaceState;
-		if(!FastPractice.GetLocalRaceState(PracticeRaceState))
+		if(!FastPractice.GetRaceState(TrackedClientId, PracticeRaceState))
 		{
 			ResetState();
 			m_CachedState = State;
@@ -841,8 +851,8 @@ bool CFinishPrediction::GetState(SFinishPredictionState &State, bool ForcePrevie
 	}
 
 	const float StartDistance = m_RaceStartDistance > 0.0f ?
-					     std::max(m_RaceStartDistance, 1.0f) :
-					     std::max(GetStartDistance(), CurrentDistance);
+					    std::max(m_RaceStartDistance, 1.0f) :
+					    std::max(GetStartDistance(), CurrentDistance);
 	if(StartDistance <= 0.0f)
 	{
 		State.m_Progress = std::max(0.0f, m_LastProgress);

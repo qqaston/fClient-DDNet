@@ -5,6 +5,7 @@
 #include <base/str.h>
 #include <base/vmath.h>
 
+#include <engine/client.h>
 #include <engine/keys.h>
 #include <engine/shared/config.h>
 
@@ -18,6 +19,9 @@
 #include <algorithm>
 #include <vector>
 
+static constexpr int SENSITIVITY_45_DEGREES = 4;
+static constexpr int SMALL_SENSITIVITY = 1;
+
 void CQuickBinds::OnConsoleInit()
 {
 	Console()->Register("+BC_45_degrees", "", CFGFLAG_CLIENT, ConToggle45Degrees, this, "45 degrees bind");
@@ -27,6 +31,23 @@ void CQuickBinds::OnConsoleInit()
 	Console()->Register("BC_deepfly_toggle", "", CFGFLAG_CLIENT, ConToggleDeepfly, this, "Deep fly toggle");
 	Console()->Register("bc_goto_tele_cursor", "", CFGFLAG_CLIENT, ConGotoTeleCursor, this, "View teleport destination/source near cursor");
 	Console()->Register("bc_goto_finish_cursor", "", CFGFLAG_CLIENT, ConGotoFinishCursor, this, "View finish near cursor (or start if already near finish)");
+}
+
+void CQuickBinds::OnStateChange(int NewState, int OldState)
+{
+	if(NewState != IClient::STATE_QUITTING && NewState != IClient::STATE_RESTARTING)
+		return;
+
+	if(m_45DegreesEnabled)
+	{
+		g_Config.m_ClMouseMaxDistance = g_Config.m_BcPrevMouseMaxDistance45Degrees;
+		g_Config.m_InpMousesens = g_Config.m_BcPrevInpMousesens45Degrees;
+	}
+	else if(m_SmallSensEnabled)
+		g_Config.m_InpMousesens = g_Config.m_BcPrevInpMousesensSmallSens;
+
+	m_45DegreesEnabled = false;
+	m_SmallSensEnabled = false;
 }
 
 void CQuickBinds::ConToggle45Degrees(IConsole::IResult *pResult, void *pUserData)
@@ -43,7 +64,7 @@ void CQuickBinds::ConToggle45Degrees(IConsole::IResult *pResult, void *pUserData
 		g_Config.m_BcPrevInpMousesens45Degrees = pSelf->m_SmallSensEnabled ? g_Config.m_BcPrevInpMousesensSmallSens : g_Config.m_InpMousesens;
 		g_Config.m_BcPrevMouseMaxDistance45Degrees = g_Config.m_ClMouseMaxDistance;
 		g_Config.m_ClMouseMaxDistance = 2;
-		g_Config.m_InpMousesens = 4;
+		g_Config.m_InpMousesens = SENSITIVITY_45_DEGREES;
 	};
 
 	const auto Disable = [&]() {
@@ -52,7 +73,7 @@ void CQuickBinds::ConToggle45Degrees(IConsole::IResult *pResult, void *pUserData
 		pSelf->m_45DegreesEnabled = false;
 		pSelf->GameClient()->Echo(Localize("45° off"));
 		g_Config.m_ClMouseMaxDistance = g_Config.m_BcPrevMouseMaxDistance45Degrees;
-		g_Config.m_InpMousesens = g_Config.m_BcPrevInpMousesens45Degrees;
+		g_Config.m_InpMousesens = pSelf->m_SmallSensEnabled ? SMALL_SENSITIVITY : g_Config.m_BcPrevInpMousesens45Degrees;
 	};
 
 	if(!g_Config.m_BcToggle45Degrees && HasStrokeArgument)
@@ -90,7 +111,7 @@ void CQuickBinds::ConToggleSmallSens(IConsole::IResult *pResult, void *pUserData
 		pSelf->m_SmallSensEnabled = true;
 		pSelf->GameClient()->Echo(Localize("small sens on"));
 		g_Config.m_BcPrevInpMousesensSmallSens = pSelf->m_45DegreesEnabled ? g_Config.m_BcPrevInpMousesens45Degrees : g_Config.m_InpMousesens;
-		g_Config.m_InpMousesens = 1;
+		g_Config.m_InpMousesens = SMALL_SENSITIVITY;
 	};
 
 	const auto Disable = [&]() {
@@ -98,7 +119,7 @@ void CQuickBinds::ConToggleSmallSens(IConsole::IResult *pResult, void *pUserData
 			return;
 		pSelf->m_SmallSensEnabled = false;
 		pSelf->GameClient()->Echo(Localize("small sens off"));
-		g_Config.m_InpMousesens = g_Config.m_BcPrevInpMousesensSmallSens;
+		g_Config.m_InpMousesens = pSelf->m_45DegreesEnabled ? SENSITIVITY_45_DEGREES : g_Config.m_BcPrevInpMousesensSmallSens;
 	};
 
 	if(!g_Config.m_BcToggleSmallSens && HasStrokeArgument)
@@ -167,7 +188,7 @@ void CQuickBinds::ConGotoFinishCursor(IConsole::IResult *pResult, void *pUserDat
 
 void CQuickBinds::GotoTeleCursor()
 {
-	if(GameClient()->m_Snap.m_SpecInfo.m_SpectatorId != SPEC_FREEVIEW || !GameClient()->m_Snap.m_SpecInfo.m_Active)
+	if(GameClient()->ViewSpecInfo().m_SpectatorId != SPEC_FREEVIEW || !GameClient()->ViewSpecInfo().m_Active)
 	{
 		GameClient()->Echo("You're not in freeview spectating");
 		return;
@@ -221,12 +242,7 @@ void CQuickBinds::GotoTeleCursor()
 	std::vector<ivec2> Targets;
 
 	auto IsTypeAny = [](int Value, std::initializer_list<int> Types) {
-		for(int T : Types)
-		{
-			if(Value == T)
-				return true;
-		}
-		return false;
+		return std::ranges::any_of(Types, [Value](int T) { return Value == T; });
 	};
 
 	auto CollectTargets = [&](std::initializer_list<int> Types) {
@@ -293,7 +309,7 @@ void CQuickBinds::GotoTeleCursor()
 
 void CQuickBinds::GotoFinishCursor()
 {
-	if(GameClient()->m_Snap.m_SpecInfo.m_SpectatorId != SPEC_FREEVIEW || !GameClient()->m_Snap.m_SpecInfo.m_Active)
+	if(GameClient()->ViewSpecInfo().m_SpectatorId != SPEC_FREEVIEW || !GameClient()->ViewSpecInfo().m_Active)
 	{
 		GameClient()->Echo("You're not in freeview spectating");
 		return;

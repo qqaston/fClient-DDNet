@@ -65,10 +65,9 @@
 #include <generated/protocol7.h>
 #include <generated/protocolglue.h>
 
+#include <game/client/components/bestclient/profiler.h> // bestclient
 #include <game/localization.h>
 #include <game/version.h>
-
-#include <game/client/components/bestclient/profiler.h> // bestclient
 
 #if defined(CONF_VIDEORECORDER)
 #include "video.h"
@@ -301,8 +300,17 @@ void CClient::SendEnterGame(int Conn)
 
 void CClient::SendReady(int Conn)
 {
+	// bestclient
+	if(Conn == CONN_MAIN)
+		SetLoadingStateDetail(ELoadingStateDetail::SENDING_READY);
 	CMsgPacker Msg(NETMSG_READY, true);
 	SendMsg(Conn, &Msg, MSGFLAG_VITAL | MSGFLAG_FLUSH);
+	if(Conn == CONN_MAIN)
+	{
+		GameClient()->OnMapLoaded();
+		SetLoadingStateDetail(ELoadingStateDetail::GETTING_READY);
+	}
+	// bestclient
 }
 
 void CClient::SendMapRequest()
@@ -1004,6 +1012,15 @@ const void *CClient::SnapFindItem(int SnapId, int Type, int Id) const
 
 	return m_aapSnapshots[g_Config.m_ClDummy][SnapId]->m_pAltSnap->FindItem(Type, Id);
 }
+
+// bestclient
+const void *CClient::SnapFindCurrentItem(int Conn, int Type, int Id) const
+{
+	if(Conn < 0 || Conn >= NUM_DUMMIES || !m_aapSnapshots[Conn][SNAP_CURRENT])
+		return nullptr;
+	return m_aapSnapshots[Conn][SNAP_CURRENT]->m_pAltSnap->FindItem(Type, Id);
+}
+// bestclient
 
 int CClient::SnapNumItems(int SnapId) const
 {
@@ -1846,8 +1863,7 @@ void CClient::ProcessServerPacket(CNetChunk *pPacket, int Conn, bool Dummy)
 			if(LoadMapSearch(pMap, MapSha256, MapCrc) == nullptr)
 			{
 				m_pConsole->Print(IConsole::OUTPUT_LEVEL_ADDINFO, "client/network", "loading done");
-				SetLoadingStateDetail(IClient::ELoadingStateDetail::SENDING_READY);
-				SendReady(CONN_MAIN);
+				SendReady(CONN_MAIN); // bestclient
 			}
 			else
 			{
@@ -2225,12 +2241,11 @@ void CClient::ProcessServerPacket(CNetChunk *pPacket, int Conn, bool Dummy)
 		}
 		else if(Msg == NETMSG_SNAP || Msg == NETMSG_SNAPSINGLE || Msg == NETMSG_SNAPEMPTY)
 		{
-			// We are not allowed to process snapshots yet.
-			if(State() < IClient::STATE_LOADING ||
-				!GameClient()->Map()->IsLoaded())
-			{
+			// bestclient
+			const bool WaitingForSnapshots = State() == IClient::STATE_LOADING && LoadingStateDetail() == ELoadingStateDetail::GETTING_READY;
+			if((State() != IClient::STATE_ONLINE && !WaitingForSnapshots) || !GameClient()->Map()->IsLoaded() || !GameClient()->IsSnapshotMapReady())
 				return;
-			}
+			// bestclient
 
 			int GameTick = Unpacker.GetInt();
 			int DeltaTick = GameTick - Unpacker.GetInt();
@@ -4347,7 +4362,7 @@ const char *CClient::DemoPlayer_Play(const char *pFilename, int StorageType)
 	// enter demo playback state
 	SetState(IClient::STATE_DEMOPLAYBACK);
 
-	GameClient()->OnConnected();
+	GameClient()->OnMapLoaded(); // bestclient
 
 	// setup buffers
 	mem_zero(m_aaDemorecSnapshotData, sizeof(m_aaDemorecSnapshotData));
@@ -4972,8 +4987,10 @@ void CClient::HandleConnectLink(const char *pLink)
 		str_copy(m_aCmdConnect, pLink);
 	// Edge appends / to the URL
 	const int Length = str_length(m_aCmdConnect);
-	if(m_aCmdConnect[Length - 1] == '/')
+	// bestclient
+	if(Length > 0 && m_aCmdConnect[Length - 1] == '/')
 		m_aCmdConnect[Length - 1] = '\0';
+	// bestclient
 }
 
 void CClient::HandleDemoPath(const char *pPath)
@@ -5628,6 +5645,9 @@ void CClient::RequestDDNetInfo()
 
 	m_pDDNetInfoTask = HttpGetFile(aUrl, Storage(), DDNET_INFO_FILE, IStorage::TYPE_SAVE);
 	m_pDDNetInfoTask->Timeout(CTimeout{10000, 0, 500, 10});
+	// bestclient
+	m_pDDNetInfoTask->MaxResponseSize(MAX_DDNET_INFO_SIZE);
+	// bestclient
 	m_pDDNetInfoTask->SkipByFileTime(false); // Always re-download.
 	// Use ipv4 so we can know the ingame ip addresses of players before they join game servers
 	m_pDDNetInfoTask->IpResolve(IPRESOLVE::V4);

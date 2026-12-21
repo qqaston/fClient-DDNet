@@ -21,7 +21,6 @@
 #include <game/client/components/bestclient/server_map_preview.h>
 // bestclient
 #include <game/client/components/community_icons.h>
-#include <game/client/components/mapimages.h>
 #include <game/client/components/menus_ingame_touch_controls.h>
 #include <game/client/components/menus_settings_controls.h>
 #include <game/client/components/menus_start.h>
@@ -31,13 +30,12 @@
 #include <game/client/ui.h>
 #include <game/voting.h>
 
+#include <array>
 #include <chrono>
 #include <optional>
-#include <vector>
-
-#include <array>
 #include <set>
 #include <string>
+#include <vector>
 
 class CDemoTeeEditor; // bestclient
 
@@ -113,14 +111,9 @@ public:
 		NUM_ASSET_FAVORITE_TABS = 9,
 	};
 
-	struct SCustomEntities : public SCustomItem
+	struct SCustomEntities : public SCustomItem // bestclient
 	{
-		struct SEntitiesImage
-		{
-			IGraphics::CTextureHandle m_Texture;
-		};
-		SEntitiesImage m_aImages[MAP_IMAGE_MOD_TYPE_COUNT];
-	};
+	}; // bestclient
 
 	struct SCustomGame : public SCustomItem
 	{
@@ -168,7 +161,7 @@ protected:
 
 	bool m_IsInit = false;
 
-	static void LoadEntities(struct SCustomEntities *pEntitiesItem, void *pUser);
+	IGraphics::CTextureHandle LoadEntitiesPreview(const char *pName); // bestclient
 	static int EntitiesScan(const char *pName, int IsDir, int DirType, void *pUser);
 
 	static int GameScan(const char *pName, int IsDir, int DirType, void *pUser);
@@ -697,6 +690,7 @@ protected:
 	// bestclient
 	static float FrozenSkinSettingsHeight();
 	void RenderFrozenSkinSettings(CUIRect &View);
+	void RenderClientSideSkinSettings(const CUIRect &View); // bestclient
 	struct SPopupVoiceModerationContext
 	{
 		CMenus *m_pMenus;
@@ -829,7 +823,7 @@ public:
 	bool IsServerBrowserPageActive() const
 	{
 		return (Client()->State() == IClient::STATE_OFFLINE && m_MenuPage >= PAGE_INTERNET && m_MenuPage <= PAGE_FAVORITE_COMMUNITY_5) ||
-			(Client()->State() == IClient::STATE_ONLINE && m_GamePage == PAGE_NETWORK);
+		       (Client()->State() == IClient::STATE_ONLINE && m_GamePage == PAGE_NETWORK);
 	}
 	bool IsMainMenuOpen() const
 	{
@@ -1054,7 +1048,6 @@ private:
 	bool VoteMapFromSaved(const char *pMapName); // bestclient
 	void RenderMapSpecsCard(CUIRect Rect, const char *pMapName); // bestclient
 	void RenderSettingsBestClientConfigPresets(CUIRect MainView); // bestclient
-	void RenderSettingsBestClientChatMediaBlock(CUIRect &Column); // bestclient
 	void RenderPopupStylePicker(CUIRect Box); // bestclient
 	void FinishWelcomeToStylePicker(); // bestclient
 	// bestclient
@@ -1107,12 +1100,8 @@ private:
 		int m_DstY = 0;
 		int m_DstW = 0;
 		int m_DstH = 0;
-		int m_SrcX = 0;
-		int m_SrcY = 0;
-		int m_SrcW = 0;
-		int m_SrcH = 0;
 		char m_aFamilyKey[64] = {};
-		bool m_FromDonor = false;
+		CImageInfo m_DonorImage;
 		bool m_UseCustomColor = false;
 		unsigned m_CustomColor = 65408;
 		int m_ColorBlendMode = ASSETS_EDITOR_COLOR_BLEND_TEELIKE;

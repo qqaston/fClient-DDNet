@@ -1,3 +1,4 @@
+/* Copyright © 2026 BestProject Team */
 #include "training_client.h"
 
 #include <base/fs.h>
@@ -32,13 +33,13 @@ bool CTrainingClient::Active() const
 		return false;
 	const NETADDR &Address = Client()->ServerAddress();
 	return ServerBrowser()->m_TrainingPort && Address.port == ServerBrowser()->m_TrainingPort &&
-		(Address.type & NETTYPE_IPV4) && Address.ip[0] == 127 && Address.ip[1] == 0 && Address.ip[2] == 0 && Address.ip[3] == 1;
+	       (Address.type & NETTYPE_IPV4) && Address.ip[0] == 127 && Address.ip[1] == 0 && Address.ip[2] == 0 && Address.ip[3] == 1;
 }
 
 bool CTrainingClient::ConnectingToTraining() const
 {
 	return m_Connecting && Client()->State() == IClient::STATE_CONNECTING &&
-		!m_ConnectAddress.empty() && m_ConnectAddress == Client()->ConnectAddressString();
+	       !m_ConnectAddress.empty() && m_ConnectAddress == Client()->ConnectAddressString();
 }
 
 void CTrainingClient::Start()
@@ -47,7 +48,7 @@ void CTrainingClient::Start()
 		return;
 	m_Error.clear();
 	const bool Reuse = !m_OldMap && m_File.Path()[0] && m_Prepared == m_Scene &&
-		Storage()->FileExists(m_File.Path(), IStorage::TYPE_SAVE) && Storage()->FileExists(m_File.m_Part.c_str(), IStorage::TYPE_SAVE);
+			   Storage()->FileExists(m_File.Path(), IStorage::TYPE_SAVE) && Storage()->FileExists(m_File.m_Part.c_str(), IStorage::TYPE_SAVE);
 	if(!Reuse)
 	{
 		if(const char *pError = m_Map.Prepare(Storage(), m_Scene, m_NextFile, m_vNextNumbers))
@@ -95,7 +96,7 @@ void CTrainingClient::Start()
 	GameClient()->m_LocalServer.CancelConnect();
 	if(!m_Host.RunTraining({"--bc-training-v1", aMap, aSession}))
 	{
-		m_Error = BcLocalize("Could not start the training server");
+		m_Error = "Could not start the training server";
 		return;
 	}
 	m_Starting = true;
@@ -204,12 +205,12 @@ void CTrainingClient::OnUpdate()
 		return;
 	if(!m_Host.IsServerRunning())
 	{
-		Fail(BcLocalize("Training server stopped"));
+		Fail("Training server stopped");
 		return;
 	}
 	if(Waiting() && time_get() > m_Deadline)
 	{
-		Fail(BcLocalize("Training server did not respond"));
+		Fail("Training server did not respond");
 		return;
 	}
 	if(m_Starting)
@@ -232,7 +233,7 @@ void CTrainingClient::OnUpdate()
 		int Port;
 		if(!(Input >> Version >> Port >> Password >> m_RconPassword) || Version != "BC2" || Port < 20000 || Port > 60010 || Password.size() != 24 || m_RconPassword.size() != 24)
 		{
-			Fail(BcLocalize("Incompatible training server"));
+			Fail("Incompatible training server");
 			return;
 		}
 		m_Starting = false;
@@ -280,7 +281,7 @@ void CTrainingClient::OnUpdate()
 		if(Client()->DummyConnected())
 			m_WasConnected = true;
 		else if(m_WasConnected)
-			Fail(BcLocalize("Training dummy disconnected"));
+			Fail("Training dummy disconnected");
 		else if(!Client()->DummyConnecting() && !Client()->DummyConnectingDelayed())
 			Client()->DummyConnect();
 	}
@@ -378,9 +379,9 @@ bool CTrainingClient::DoorColor(int Number, vec2 From, vec2 To, ColorRGBA &Color
 	return true;
 }
 
-void CTrainingClient::RenderPreview(const CTrainingMap &Map, const STrainingScene &Scene, const CUIRect &View, vec2 Origin, float Scale, bool Entities)
+void CTrainingClient::RenderPreview(const CTrainingMap &Map, const STrainingScene &Scene, const CUIRect &View, vec2 Origin, float Scale)
 {
-	if(!Entities && m_PreviewHash != Map.m_Hash)
+	if(m_PreviewHash != Map.m_Hash)
 	{
 		m_Preview.Clear();
 		CTrainingFile Source;
@@ -388,12 +389,12 @@ void CTrainingClient::RenderPreview(const CTrainingMap &Map, const STrainingScen
 		m_PreviewFile.Swap(Source);
 		m_PreviewHash = Map.m_Hash;
 	}
-	if(!Entities && m_HasDesign)
+	if(m_HasDesign)
 	{
 		const vec2 Center(View.x + View.w * 0.5f, View.y + View.h * 0.5f);
 		m_Preview.RenderLocal(View, (Center - Origin) * (32.0f / Scale), Scale);
 	}
-	RenderTiles(Map, Scene, View, Origin, Scale, Entities || !m_HasDesign);
+	RenderTiles(Map, Scene, View, Origin, Scale, !m_HasDesign);
 }
 
 void CTrainingClient::RenderTiles(const CTrainingMap &Map, const STrainingScene &Scene, CUIRect View, vec2 Origin, float Scale, bool Preview, float Alpha)
@@ -486,31 +487,62 @@ void CTrainingClient::RenderWorld()
 	}
 }
 
+void CTrainingClient::FormatTimer(char *pBuffer, int Size) const
+{
+	const int Seconds = Elapsed() / Client()->GameTickSpeed();
+	str_format(pBuffer, Size, "%02d:%02d", Seconds / 60, Seconds % 60);
+}
+
 void CTrainingClient::RenderTimer()
 {
 	if(GameClient()->m_Snap.m_SpecInfo.m_Active)
 		return;
 
-	const float Half = Graphics()->GetScreen().Width() * 0.5f;
-	auto Center = [&](const char *pText, float Size, float Y) {
-		TextRender()->Text(Half - TextRender()->TextWidth(Size, pText) * 0.5f, Y, Size, pText);
-	};
-	char aText[256];
-	const int Seconds = Elapsed() / Client()->GameTickSpeed();
-	str_format(aText, sizeof(aText), "%02d:%02d", Seconds / 60, Seconds % 60);
-	Center(aText, 10, 2);
+	const auto &MusicPlayer = GameClient()->m_MusicPlayer;
+	char aTimer[32] = "";
+	char aFinish[256] = "";
+	char aNotice[256] = "";
+	if(!MusicPlayer.HudReservation().m_ShowsGameTimer)
+		FormatTimer(aTimer, sizeof(aTimer));
 	if(m_Prepared.m_FinishBoth)
-	{
-		str_format(aText, sizeof(aText), "%s [%c]   Dummy [%c]", BcLocalize("Player"), m_Finish & 1 ? '+' : ' ', m_Finish & 2 ? '+' : ' ');
-		Center(aText, 6, 14);
-	}
+		str_format(aFinish, sizeof(aFinish), "%s [%c]   %s [%c]", BcLocalize("Player"), m_Finish & 1 ? '+' : ' ', BcLocalize("Dummy"), m_Finish & 2 ? '+' : ' ');
 	if(m_Freeze >= 0)
-	{
-		str_format(aText, sizeof(aText), "%s  %d", BcLocalize("Retry"), std::max(0, m_Prepared.m_RetrySeconds - (Client()->GameTick(0) - m_Freeze) / Client()->GameTickSpeed()));
-		Center(aText, 8, 23);
-	}
+		str_format(aNotice, sizeof(aNotice), "%s  %d", BcLocalize("Retry"), std::max(0, m_Prepared.m_RetrySeconds - (Client()->GameTick(0) - m_Freeze) / Client()->GameTickSpeed()));
 	else if(m_NoticeUntil > time_get())
-		Center(BcLocalize("Missed the dummy"), 8, 23);
+		str_copy(aNotice, BcLocalize("Missed the dummy"));
+
+	if(!aTimer[0] && !aFinish[0] && !aNotice[0])
+		return;
+
+	struct SLine
+	{
+		const char *m_pText;
+		float m_Size;
+		float m_Y;
+		float m_Width = 0.0f;
+	};
+	SLine aLines[] = {{aTimer, 10, 2}, {aFinish, 6, 14}, {aNotice, 8, 23}};
+	const CScreenRect Screen = Graphics()->GetScreen();
+	float Width = 0.0f;
+	float Top = Screen.Height();
+	float Bottom = 0.0f;
+	for(auto &Line : aLines)
+	{
+		if(!Line.m_pText[0])
+			continue;
+		Line.m_Width = TextRender()->TextWidth(Line.m_Size, Line.m_pText);
+		Width = std::max(Width, Line.m_Width);
+		Top = std::min(Top, Line.m_Y);
+		Bottom = std::max(Bottom, Line.m_Y + Line.m_Size);
+	}
+	const CUIRect Rect = {(Screen.Width() - Width) * 0.5f, Top, Width, Bottom - Top};
+	const vec2 Offset = MusicPlayer.GetHudPushOffsetForRect(Rect, Screen.Width(), Screen.Height());
+	const float Half = Screen.Width() * 0.5f + Offset.x;
+	for(const auto &Line : aLines)
+	{
+		if(Line.m_pText[0])
+			TextRender()->Text(Half - Line.m_Width * 0.5f, Line.m_Y + Offset.y, Line.m_Size, Line.m_pText);
+	}
 }
 
 void CTrainingClient::RenderSummary()
@@ -536,7 +568,7 @@ void CTrainingClient::RenderSummary()
 		str_format(pBuffer, Size, "%02d:%02d.%03d", Ticks / Speed / 60, Ticks / Speed % 60, Ticks % Speed * 1000 / Speed);
 	};
 
-	const char *apKeys[] = {"Esc", "R", "Space"};
+	const char *apKeys[] = {"Esc", "R", BcLocalize("Space")};
 	const char *apActions[] = {Localize("Close"), BcLocalize("Retry"), BcLocalize("Back to training setup")};
 	char aaHelp[std::size(apKeys)][160];
 	float aKeyWidths[std::size(apKeys)];
@@ -636,7 +668,7 @@ bool CTrainingClient::OnInput(const IInput::CEvent &Event)
 	const bool Held = m_SpaceDown;
 	if(Event.m_Key == KEY_SPACE)
 		m_SpaceDown = !(Event.m_Flags & IInput::FLAG_RELEASE);
-	if(!m_Summary || !Active() || GameClient()->m_Snap.m_SpecInfo.m_Active || GameClient()->m_Menus.IsActive() || !(Event.m_Flags & IInput::FLAG_PRESS))
+	if(!m_Summary || !Active() || GameClient()->m_Snap.m_SpecInfo.m_Active || GameClient()->m_Menus.IsActive() || GameClient()->m_Chat.IsActive() || !(Event.m_Flags & IInput::FLAG_PRESS))
 		return false;
 	if(Event.m_Key != KEY_ESCAPE && Event.m_Key != KEY_R && Event.m_Key != KEY_SPACE)
 		return false;

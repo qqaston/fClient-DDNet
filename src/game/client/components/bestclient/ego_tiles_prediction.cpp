@@ -19,17 +19,17 @@
 
 namespace
 {
-enum
-{
-	EGO_QUADTYPE_NONE = -1,
-	EGO_QUADTYPE_FREEZE,
-	EGO_QUADTYPE_UNFREEZE,
-	EGO_NUM_QUADTYPES
-};
+	enum
+	{
+		EGO_QUADTYPE_NONE = -1,
+		EGO_QUADTYPE_FREEZE,
+		EGO_QUADTYPE_UNFREEZE,
+		EGO_NUM_QUADTYPES
+	};
 
-constexpr char s_aValidQuadNames[EGO_NUM_QUADTYPES][30] = {
-	"QFr",
-	"QUnFr"};
+	constexpr char s_aValidQuadNames[EGO_NUM_QUADTYPES][30] = {
+		"QFr",
+		"QUnFr"};
 }
 
 void CEgoTilesPrediction::CPredQuad::UpdateAabb()
@@ -62,10 +62,10 @@ int CEgoTilesPrediction::QuadNameToTile(int QuadType)
 
 void CEgoTilesPrediction::Rotate(vec2 Center, vec2 *pPoint, float Rotation)
 {
-	const float x = pPoint->x - Center.x;
-	const float y = pPoint->y - Center.y;
-	pPoint->x = x * std::cos(Rotation) - y * std::sin(Rotation) + Center.x;
-	pPoint->y = x * std::sin(Rotation) + y * std::cos(Rotation) + Center.y;
+	const float X = pPoint->x - Center.x;
+	const float Y = pPoint->y - Center.y;
+	pPoint->x = X * std::cos(Rotation) - Y * std::sin(Rotation) + Center.x;
+	pPoint->y = X * std::sin(Rotation) + Y * std::cos(Rotation) + Center.y;
 }
 
 bool CEgoTilesPrediction::InsideQuad(vec2 Pos, vec2 T0, vec2 T1, vec2 T2, vec2 T3)
@@ -75,9 +75,9 @@ bool CEgoTilesPrediction::InsideQuad(vec2 Pos, vec2 T0, vec2 T1, vec2 T2, vec2 T
 	};
 
 	return IsLeft(T0, T1, Pos) &&
-		IsLeft(T1, T3, Pos) &&
-		IsLeft(T3, T2, Pos) &&
-		IsLeft(T2, T0, Pos);
+	       IsLeft(T1, T3, Pos) &&
+	       IsLeft(T3, T2, Pos) &&
+	       IsLeft(T2, T0, Pos);
 }
 
 void CEgoTilesPrediction::Reset()
@@ -117,8 +117,9 @@ void CEgoTilesPrediction::LoadQuads()
 		CMapItemGroup *pGroup = static_cast<CMapItemGroup *>(pMap->GetItem(GroupsStart + GroupIndex));
 		for(int LayerIndex = 0; LayerIndex < pGroup->m_NumLayers; LayerIndex++)
 		{
-			CMapItemLayer *pLayer = static_cast<CMapItemLayer *>(pMap->GetItem(LayersStart + pGroup->m_StartLayer + LayerIndex));
-			if(pLayer->m_Type != LAYERTYPE_QUADS)
+			const int ItemIndex = LayersStart + pGroup->m_StartLayer + LayerIndex;
+			CMapItemLayer *pLayer = static_cast<CMapItemLayer *>(pMap->GetItem(ItemIndex));
+			if(pLayer->m_Type != LAYERTYPE_QUADS || pMap->GetItemSize(ItemIndex) < (int)sizeof(CMapItemLayerQuads))
 				continue;
 
 			CMapItemLayerQuads *pQuadsLayer = reinterpret_cast<CMapItemLayerQuads *>(pLayer);
@@ -140,6 +141,8 @@ void CEgoTilesPrediction::LoadQuads()
 
 			const int TileIndex = QuadNameToTile(QuadType);
 			CQuad *pQuads = (CQuad *)pMap->GetDataSwapped(pQuadsLayer->m_Data);
+			if(!pQuads || pQuadsLayer->m_NumQuads > pMap->GetDataSize(pQuadsLayer->m_Data) / (int)sizeof(CQuad))
+				continue;
 			for(int QuadIndex = 0; QuadIndex < pQuadsLayer->m_NumQuads; QuadIndex++)
 			{
 				CPredQuad QuadData;

@@ -41,7 +41,6 @@
 #include "components/bestclient/notes.h" // fclient
 #include "components/bestclient/recent_maps.h" // fclient
 #include "components/bestclient/saved_maps.h" // bestclient
-#include "components/bestclient/legit_finished_maps.h" // bestclient
 #include "components/bestclient/ego_tiles_prediction.h" // bestclient
 #include "components/bestclient/fast_actions.h" // bestclient
 #include "components/bestclient/fast_practice.h" // bestclient
@@ -50,6 +49,7 @@
 #include "components/bestclient/gradient.h" // bestclient
 #include "components/bestclient/jelly_tee.h" // bestclient
 #include "components/bestclient/keystrokes.h" // bestclient
+#include "components/bestclient/legit_finished_maps.h" // bestclient
 #include "components/bestclient/music_player.h" // bestclient
 #include "components/bestclient/optimizer.h" // bestclient
 #include "components/bestclient/process_priority.h" // bestclient
@@ -66,7 +66,6 @@
 #include "components/bestclient/clientindicator/client_indicator.h" // bestclient
 #include "components/bestclient/cloud_input.h" // bestclient
 #include "components/bestclient/cursor_trail.h" // bestclient
-#include "components/bestclient/gif_bubbles.h" // bestclient
 #include "components/bestclient/hud_editor.h" // bestclient
 #include "components/bestclient/meow_input.h" // bestclient
 #include "components/bestclient/next_input.h" // bestclient
@@ -223,7 +222,10 @@ class CGameClient : public IGameClient
 {
 public:
 	friend class CTClient;
-	friend class CFastPractice; // bestclient
+	// bestclient
+	friend class CFastPractice;
+	void EvolveCharacter(CNetObj_Character *pCharacter, int Tick);
+	// bestclient
 	friend class CDemoTeeEditor; // bestclient
 
 	// all components
@@ -303,7 +305,6 @@ public:
 	CChatMedia m_ChatMedia; // bestclient
 	CCursorTrail m_CursorTrail; // bestclient
 	CBcUiAnimations m_BcUiAnimations; // bestclient
-	CGifBubbles m_GifBubbles; // bestclient
 	CImportantAlert m_ImportantAlert;
 	CDebugHud m_DebugHud;
 	CControls m_Controls;
@@ -369,7 +370,7 @@ public:
 		int64_t m_RenderTicks = 0;
 	};
 
-	std::unordered_map<const class CComponent *, CCompTiming> m_mCompTiming;
+	std::unordered_map<const class CComponent *, CCompTiming> m_CompTimings;
 	int m_PerfFrames = 0;
 
 private:
@@ -590,6 +591,14 @@ public:
 	};
 
 	CSnapState m_Snap;
+	// bestclient
+	CSnapState::CSpectateInfo m_PracticeSpecInfo{};
+	CSnapState::CCharacterInfo m_aPracticeViews[NUM_DUMMIES]{};
+	const CSnapState::CCharacterInfo &ViewCharacter(int Id) const;
+	const CNetObj_Character *ViewLocalCharacter() const;
+	bool ViewFrozen(int Id) const;
+	const CSnapState::CSpectateInfo &ViewSpecInfo() const;
+	// bestclient
 	int m_aLocalTuneZone[NUM_DUMMIES]; // current tunezone (0-255)
 	bool m_aReceivedTuning[NUM_DUMMIES]; // was tuning message received after zone change
 	int m_aExpectingTuningForZone[NUM_DUMMIES]; // tunezone changed, waiting for tuning for that zone
@@ -800,6 +809,7 @@ public:
 	size_t ComponentCount() const { return m_vpAll.size(); }
 
 	// hooks
+	void OnMapLoaded() override; // bestclient
 	void OnConnected() override;
 	void OnRender() override;
 	void OnUpdate() override;
@@ -843,7 +853,7 @@ public:
 	void RefreshSkins(int SkinDescriptorFlags);
 	void OnSkinUpdate(const char *pSkinName);
 	std::shared_ptr<CManagedTeeRenderInfo> CreateManagedTeeRenderInfo(const CTeeRenderInfo &TeeRenderInfo, const CSkinDescriptor &SkinDescriptor);
-	std::shared_ptr<CManagedTeeRenderInfo> CreateManagedTeeRenderInfo(const CClientData &Client);
+	std::shared_ptr<CManagedTeeRenderInfo> CreateManagedTeeRenderInfo(const CClientData &Client, int ClientId = -1); // bestclient
 	void CollectManagedTeeRenderInfos(const std::function<void(const char *pSkinName)> &ActiveSkinAcceptor);
 
 	void RenderShutdownMessage() override;
@@ -952,6 +962,7 @@ public:
 	bool CanDisplayWarning() const override;
 	// bestclient
 	const char *LocalPlayerSkinName() const override;
+	bool IsSnapshotMapReady() const override;
 	// bestclient
 
 	IMap *Map() override { return m_pMap.get(); }
@@ -1188,7 +1199,7 @@ private:
 	void UpdatePrediction();
 	void UpdateSpectatorCursor();
 	void UpdateRenderedCharacters();
-	void HandlePredictedEvents(int Tick);
+	void HandlePredictedEvents(int Tick, CGameWorld &World); // bestclient
 
 	void OnInput(const IInput::CEvent &Event);
 
@@ -1207,6 +1218,7 @@ private:
 	CTuningParams *TuningList() { return m_aTuningList; }
 
 	float m_LastShowDistanceZoom;
+	ivec2 m_aLastPracticeViewOffset[NUM_DUMMIES]{}; // bestclient
 	float m_LastZoom;
 	float m_LastScreenAspect;
 	float m_LastDeadzone;

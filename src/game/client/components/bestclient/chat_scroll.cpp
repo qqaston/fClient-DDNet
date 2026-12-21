@@ -21,7 +21,7 @@
 
 namespace
 {
-constexpr float CHAT_WHEEL_SCROLL_UNIT = 40.0f;
+	constexpr float CHAT_WHEEL_SCROLL_UNIT = 40.0f;
 }
 
 float CChatScroll::LineHeight(const CChat &Chat, int LineIndex, int OffsetType, float FontSize, float RealMsgPaddingY)
@@ -288,6 +288,7 @@ void CChatScroll::MeasureHeights(CChat &Chat, float TextBegin, float FontSize, f
 				pText = "Team successfully saved by ***. Use '/load *** *** ***' to continue";
 		}
 
+		const bool TextHiddenByStreamer = pText != Line.m_aText;
 		std::string VisibleTextStorage = pClient->m_ChatMedia.BuildVisibleMessageText(Line.m_Media, pText, false);
 		pText = VisibleTextStorage.c_str();
 		const CColoredParts ColoredParts(pText, Line.m_ClientId == CChat::CLIENT_MSG);
@@ -297,7 +298,7 @@ void CChatScroll::MeasureHeights(CChat &Chat, float TextBegin, float FontSize, f
 		const char *pTranslatedText = nullptr;
 		if(Line.m_pTranslateResponse != nullptr && Line.m_pTranslateResponse->m_Shown && Line.m_pTranslateResponse->m_Text[0])
 		{
-			if(pText != Line.m_aText)
+			if(TextHiddenByStreamer)
 				pTranslatedError = TCLocalize("Translated text hidden due to streamer mode");
 			else if(Line.m_pTranslateResponse->m_Error)
 				pTranslatedError = Line.m_pTranslateResponse->m_Text;
@@ -430,7 +431,7 @@ void CChatScroll::NoteLineHover(SActionFrame &Frame, CChat &Chat, int ArrayIndex
 	if(!g_Config.m_BcChatMessageActions)
 		return;
 	const bool InsideLine = !Frame.m_MouseOverMenu && InteractionActive && Chat.m_Mode != CChat::MODE_NONE && !Chat.m_ScrollbarDragging &&
-		Frame.m_MousePos.x >= X && Frame.m_MousePos.x <= X + LineW && Frame.m_MousePos.y >= LineRenderY && Frame.m_MousePos.y <= LineRenderY + LineH;
+				Frame.m_MousePos.x >= X && Frame.m_MousePos.x <= X + LineW && Frame.m_MousePos.y >= LineRenderY && Frame.m_MousePos.y <= LineRenderY + LineH;
 	if(InsideLine)
 		Frame.m_HotLineIndex = ArrayIndex;
 }

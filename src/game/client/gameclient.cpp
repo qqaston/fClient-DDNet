@@ -185,7 +185,6 @@ void CGameClient::OnConsoleInit()
 					      // bestclient
 					      &m_Particles.m_RenderExplosions,
 					      &m_NamePlates,
-					      &m_GifBubbles, // bestclient
 					      &m_ChatBubbles, // bestclient
 					      &m_PhysicBalls, // bestclient
 					      &m_ChatMedia, // bestclient
@@ -239,9 +238,9 @@ void CGameClient::OnConsoleInit()
 					      &m_Keystrokes, // bestclient
 					      &m_Scoreboard,
 					      &m_Statboard,
-					// bestclient
+					      // bestclient
 					      &m_Training,
-					// bestclient
+					      // bestclient
 					      &m_Motd,
 					      &m_AdminPanel, // bestclient
 					      &m_AspectRatio, // bestclient
@@ -625,8 +624,8 @@ void CGameClient::OnUpdate()
 				BestClientProfilerSetComponentName(pComponent, pName);
 			if(g_Config.m_Debug)
 			{
-				m_mCompTiming[pComponent].m_UpdateTicks += TimeDelta;
-				m_mCompTiming[pComponent].m_pName = pName;
+				m_CompTimings[pComponent].m_UpdateTicks += TimeDelta;
+				m_CompTimings[pComponent].m_pName = pName;
 			}
 		}
 	}
@@ -663,6 +662,7 @@ void CGameClient::OnDummySwap()
 	m_DummyInput = m_Controls.m_aInputData[!g_Config.m_ClDummy];
 	m_Controls.m_aInputData[g_Config.m_ClDummy].m_Fire = PrevDummyFire;
 	m_IsDummySwapping = 1;
+	m_FastPractice.OnDummySwap(); // bestclient
 }
 
 int CGameClient::OnSnapInput(int *pData, bool Dummy, bool Force)
@@ -693,7 +693,7 @@ int CGameClient::OnSnapInput(int *pData, bool Dummy, bool Force)
 			m_DummyFire = 0;
 		}
 
-		if(!Force && (!m_DummyInput.m_Direction && !m_DummyInput.m_Jump && !m_DummyInput.m_Hook))
+		if(!Force && !m_FastPractice.Active() && (!m_DummyInput.m_Direction && !m_DummyInput.m_Jump && !m_DummyInput.m_Hook)) // bestclient
 		{
 			return 0;
 		}
@@ -736,7 +736,7 @@ void CGameClient::PrepareInputForSend(int *pData, int Size, bool Dummy)
 }
 // bestclient
 
-void CGameClient::OnConnected()
+void CGameClient::OnMapLoaded() // bestclient
 {
 	// bestclient
 	m_FastPractice.InvalidateBufferedInputState();
@@ -762,11 +762,13 @@ void CGameClient::OnConnected()
 
 	ConfigManager()->ResetGameSettings();
 	LoadMapSettings();
+} // bestclient
 
+void CGameClient::OnConnected()
+{
 	if(Client()->State() != IClient::STATE_DEMOPLAYBACK)
 	{
-		Client()->SetLoadingStateDetail(IClient::ELoadingStateDetail::GETTING_READY);
-		m_Menus.RenderLoading(pConnectCaption, Localize("Sending initial client info"), 0);
+		m_Menus.RenderLoading(Localize("Connected"), Localize("Sending initial client info"), 0); // bestclient
 
 		// send the initial info
 		SendInfo(true);
@@ -876,6 +878,7 @@ void CGameClient::OnReset()
 	// m_MapBugs and m_aTuningList are reset in LoadMapSettings
 
 	m_LastShowDistanceZoom = 0.0f;
+	std::fill_n(m_aLastPracticeViewOffset, NUM_DUMMIES, ivec2(0, 0)); // bestclient
 	m_LastZoom = 0.0f;
 	m_LastScreenAspect = 0.0f;
 	m_LastDeadzone = 0.0f;
@@ -944,6 +947,7 @@ void CGameClient::UpdatePositions()
 		m_FastPractice.SyncFromPrediction();
 	// bestclient
 	UpdateRenderedCharacters();
+	m_FastPractice.UpdateSpectatorView(); // bestclient
 }
 
 void CGameClient::OnRender()
@@ -1034,8 +1038,8 @@ void CGameClient::OnRender()
 				BestClientProfilerSetComponentName(pComponent, pName);
 			if(g_Config.m_Debug)
 			{
-				m_mCompTiming[pComponent].m_RenderTicks += TimeDelta;
-				m_mCompTiming[pComponent].m_pName = pName;
+				m_CompTimings[pComponent].m_RenderTicks += TimeDelta;
+				m_CompTimings[pComponent].m_pName = pName;
 			}
 		}
 		if(g_Config.m_BcProfiler)
@@ -1059,7 +1063,8 @@ void CGameClient::OnRender()
 		if(m_PerfFrames >= 120)
 		{
 			std::vector<CCompTiming> vCompTimings;
-			for(const auto &Pair : m_mCompTiming)
+			vCompTimings.reserve(m_CompTimings.size());
+			for(const auto &Pair : m_CompTimings)
 				vCompTimings.push_back(Pair.second);
 			std::sort(vCompTimings.begin(), vCompTimings.end(), [](const CCompTiming &a, const CCompTiming &b) {
 				return (a.m_RenderTicks + a.m_UpdateTicks) > (b.m_RenderTicks + b.m_UpdateTicks);
@@ -1069,16 +1074,16 @@ void CGameClient::OnRender()
 			{
 				double AvgRenderUs = (vCompTimings[Index].m_RenderTicks / 1000.0) / m_PerfFrames;
 				double AvgUpdateUs = (vCompTimings[Index].m_UpdateTicks / 1000.0) / m_PerfFrames;
-				log_info("perf", "  #%zu: %-25s | Render: %6.1f us | Update: %6.1f us | Total: %6.1f us",
-					Index + 1, vCompTimings[Index].m_pName ? vCompTimings[Index].m_pName : "Unknown", AvgRenderUs, AvgUpdateUs, AvgRenderUs + AvgUpdateUs);
+				log_info("perf", "  #%d: %-25s | Render: %6.1f us | Update: %6.1f us | Total: %6.1f us",
+					(int)Index + 1, vCompTimings[Index].m_pName ? vCompTimings[Index].m_pName : "Unknown", AvgRenderUs, AvgUpdateUs, AvgRenderUs + AvgUpdateUs);
 			}
-			m_mCompTiming.clear();
+			m_CompTimings.clear();
 			m_PerfFrames = 0;
 		}
 	}
 	else if(m_PerfFrames > 0)
 	{
-		m_mCompTiming.clear();
+		m_CompTimings.clear();
 		m_PerfFrames = 0;
 	}
 
@@ -1182,7 +1187,7 @@ void CGameClient::OnDummyDisconnect()
 	m_aLastNewPredictedTick[1] = -1;
 	// bestclient
 	m_PredictedDummyId = -1;
-	m_FastPractice.InvalidateBufferedInputState();
+	m_FastPractice.OnDummyDisconnect();
 	// bestclient
 }
 
@@ -1246,7 +1251,7 @@ float CGameClient::GetAnimationPlaybackSpeed() const
 int CGameClient::AntiPingPlayers() const
 {
 	// bestclient
-	if(m_FastPractice.ForcePredictPlayers())
+	if(m_FastPractice.Playing())
 		return 1;
 	// bestclient
 	if(g_Config.m_ClAntiPing &&
@@ -1262,7 +1267,7 @@ int CGameClient::AntiPingPlayers() const
 bool CGameClient::AntiPingGrenade() const
 {
 	// bestclient
-	if(m_FastPractice.ForcePredictGrenade())
+	if(m_FastPractice.Playing())
 		return true;
 	// bestclient
 	return g_Config.m_ClAntiPing &&
@@ -1274,7 +1279,7 @@ bool CGameClient::AntiPingGrenade() const
 bool CGameClient::AntiPingWeapons() const
 {
 	// bestclient
-	if(m_FastPractice.ForcePredictWeapons())
+	if(m_FastPractice.Playing())
 		return true;
 	// bestclient
 	return g_Config.m_ClAntiPing &&
@@ -1286,7 +1291,7 @@ bool CGameClient::AntiPingWeapons() const
 bool CGameClient::AntiPingGunfire() const
 {
 	// bestclient
-	if(m_FastPractice.ForcePredictGunfire())
+	if(m_FastPractice.Playing())
 		return true;
 	// bestclient
 	return AntiPingGrenade() &&
@@ -2113,27 +2118,30 @@ void CGameClient::InvalidateSnapshot()
 	SnapCollectEntities();
 }
 
+// bestclient
+void CGameClient::EvolveCharacter(CNetObj_Character *pCharacter, int Tick)
+{
+	CWorldCore TempWorld;
+	CCharacterCore TempCore = CCharacterCore();
+	CTeamsCore TempTeams = CTeamsCore();
+	TempCore.Init(&TempWorld, Collision(), &TempTeams);
+	TempCore.Read(pCharacter);
+	TempCore.m_ActiveWeapon = pCharacter->m_Weapon;
+
+	while(pCharacter->m_Tick < Tick)
+	{
+		pCharacter->m_Tick++;
+		TempCore.Tick(false);
+		TempCore.Move();
+		TempCore.Quantize();
+	}
+
+	TempCore.Write(pCharacter);
+}
+// bestclient
+
 void CGameClient::OnNewSnapshot(bool DummySwapped)
 {
-	auto &&Evolve = [this](CNetObj_Character *pCharacter, int Tick) {
-		CWorldCore TempWorld;
-		CCharacterCore TempCore = CCharacterCore();
-		CTeamsCore TempTeams = CTeamsCore();
-		TempCore.Init(&TempWorld, Collision(), &TempTeams);
-		TempCore.Read(pCharacter);
-		TempCore.m_ActiveWeapon = pCharacter->m_Weapon;
-
-		while(pCharacter->m_Tick < Tick)
-		{
-			pCharacter->m_Tick++;
-			TempCore.Tick(false);
-			TempCore.Move();
-			TempCore.Quantize();
-		}
-
-		TempCore.Write(pCharacter);
-	};
-
 	InvalidateSnapshot();
 
 	m_NewTick = true;
@@ -2302,9 +2310,9 @@ void CGameClient::OnNewSnapshot(bool DummySwapped)
 						}
 
 						if(EvolvePrev && m_Snap.m_aCharacters[Item.m_Id].m_Prev.m_Tick)
-							Evolve(&m_Snap.m_aCharacters[Item.m_Id].m_Prev, Client()->PrevGameTick(g_Config.m_ClDummy));
+							EvolveCharacter(&m_Snap.m_aCharacters[Item.m_Id].m_Prev, Client()->PrevGameTick(g_Config.m_ClDummy));
 						if(EvolveCur && m_Snap.m_aCharacters[Item.m_Id].m_Cur.m_Tick)
-							Evolve(&m_Snap.m_aCharacters[Item.m_Id].m_Cur, Client()->GameTick(g_Config.m_ClDummy));
+							EvolveCharacter(&m_Snap.m_aCharacters[Item.m_Id].m_Cur, Client()->GameTick(g_Config.m_ClDummy));
 
 						m_aClients[Item.m_Id].m_Snapped = *((const CNetObj_Character *)Item.m_pData);
 						m_aClients[Item.m_Id].m_Evolved = m_Snap.m_aCharacters[Item.m_Id].m_Cur;
@@ -2795,46 +2803,37 @@ void CGameClient::OnNewSnapshot(bool DummySwapped)
 		FollowFactor = m_LastFollowFactor;
 	}
 
-	// initialize dummy vital when first connected
-	if(Client()->DummyConnected() && !m_LastDummyConnected)
+	// bestclient
+	const bool DistanceChanged = ShowDistanceZoom != m_LastShowDistanceZoom || Graphics()->ScreenAspect() != m_LastScreenAspect;
+	if(DistanceChanged)
+		Client()->ChecksumData()->m_Zoom = ShowDistanceZoom;
+	for(int Conn = 0; Conn < NUM_DUMMIES; ++Conn)
 	{
-		{
-			CNetMsg_Cl_ShowDistance Msg;
-			float x, y;
-			Graphics()->CalcScreenParams(Graphics()->ScreenAspect(), ShowDistanceZoom, &x, &y);
-			Msg.m_X = x;
-			Msg.m_Y = y;
-			CMsgPacker Packer(&Msg);
-			Msg.Pack(&Packer);
-			Client()->SendMsg(IClient::CONN_DUMMY, &Packer, MSGFLAG_VITAL);
-		}
-		{
-			CNetMsg_Cl_CameraInfo Msg;
-			Msg.m_Zoom = round_truncate(Zoom * 1000.f);
-			Msg.m_Deadzone = Deadzone;
-			Msg.m_FollowFactor = FollowFactor;
-			CMsgPacker Packer(&Msg);
-			Msg.Pack(&Packer);
-			Client()->SendMsg(IClient::CONN_DUMMY, &Packer, MSGFLAG_VITAL);
-		}
-	}
-
-	// send show distance
-	if(ShowDistanceZoom != m_LastShowDistanceZoom || Graphics()->ScreenAspect() != m_LastScreenAspect)
-	{
+		if(Conn == IClient::CONN_DUMMY && !Client()->DummyConnected())
+			continue;
+		const bool NewDummy = Conn == IClient::CONN_DUMMY && !m_LastDummyConnected;
+		auto &LastOffset = m_aLastPracticeViewOffset[Conn];
+		const ivec2 Offset = m_FastPractice.SpectatorViewOffset(Conn, LastOffset);
+		if(!DistanceChanged && !NewDummy && Offset == LastOffset)
+			continue;
 		CNetMsg_Cl_ShowDistance Msg;
 		float x, y;
 		Graphics()->CalcScreenParams(Graphics()->ScreenAspect(), ShowDistanceZoom, &x, &y);
-		Msg.m_X = x;
-		Msg.m_Y = y;
-		Client()->ChecksumData()->m_Zoom = ShowDistanceZoom;
-		CMsgPacker Packer(&Msg);
-		Msg.Pack(&Packer);
-
-		Client()->SendMsg(IClient::CONN_MAIN, &Packer, MSGFLAG_VITAL);
-		if(Client()->DummyConnected() && m_LastDummyConnected)
-			Client()->SendMsg(IClient::CONN_DUMMY, &Packer, MSGFLAG_VITAL);
+		Msg.m_X = x + 2 * Offset.x;
+		Msg.m_Y = y + 2 * Offset.y;
+		LastOffset = Offset;
+		Client()->SendPackMsg(Conn, &Msg, MSGFLAG_VITAL);
 	}
+
+	if(Client()->DummyConnected() && !m_LastDummyConnected)
+	{
+		CNetMsg_Cl_CameraInfo Msg;
+		Msg.m_Zoom = round_truncate(Zoom * 1000.f);
+		Msg.m_Deadzone = Deadzone;
+		Msg.m_FollowFactor = FollowFactor;
+		Client()->SendPackMsg(IClient::CONN_DUMMY, &Msg, MSGFLAG_VITAL);
+	}
+	// bestclient
 
 	// send camera info
 	if(Zoom != m_LastZoom || Deadzone != m_LastDeadzone || FollowFactor != m_LastFollowFactor)
@@ -3159,8 +3158,8 @@ void CGameClient::OnPredict()
 	CNetObj_PlayerInput PracticeNeutralDummyInput{};
 	if(PracticeActive)
 	{
-		m_FastPractice.BuildNeutralInput(PracticeNeutralInput, m_IsDummySwapping != 0, true);
-		m_FastPractice.BuildNeutralInput(PracticeNeutralDummyInput, (m_IsDummySwapping ^ 1) != 0, true);
+		m_FastPractice.BuildNeutralInput(PracticeNeutralInput, m_IsDummySwapping != 0);
+		m_FastPractice.BuildNeutralInput(PracticeNeutralDummyInput, (m_IsDummySwapping ^ 1) != 0);
 	}
 	// bestclient
 
@@ -3168,8 +3167,11 @@ void CGameClient::OnPredict()
 	bool Dummy = g_Config.m_ClDummy ^ m_IsDummySwapping;
 
 	// PredictedEvents are only handled in predicted world, so update them here
-	m_GameWorld.m_PredictedEvents = m_PredictedWorld.m_PredictedEvents;
 	// bestclient
+	if(PracticeActive)
+		m_GameWorld.m_PredictedEvents.clear();
+	else
+		m_GameWorld.m_PredictedEvents = m_PredictedWorld.m_PredictedEvents;
 	m_Training.Predict(m_GameWorld);
 	// bestclient
 	m_PredictedWorld.CopyWorld(&m_GameWorld);
@@ -3285,7 +3287,7 @@ void CGameClient::OnPredict()
 		// Disable predicted events during fastinput over-run prediction ticks because they are not real
 		// This has to be before direct input because physics happens in there
 		bool TempPredEventState = m_PredictedWorld.m_WorldConfig.m_PredictEvents;
-		if(Tick > FinalTickRegular)
+		if(PracticeActive || Tick > FinalTickRegular) // bestclient
 			m_PredictedWorld.m_WorldConfig.m_PredictEvents = false;
 
 		if(DummyFirst)
@@ -3407,7 +3409,7 @@ void CGameClient::OnPredict()
 		}
 
 		if(Tick <= FinalTickRegular && !PracticeActive) // bestclient
-			HandlePredictedEvents(Tick);
+			HandlePredictedEvents(Tick, m_PredictedWorld);
 
 		if(Tick == FinalTickRegular)
 			m_RegularPredictedWorld.CopyWorldClean(&m_PredictedWorld);
@@ -3812,10 +3814,7 @@ void CGameClient::OnPredict()
 
 	if(m_NewPredictedTick)
 		m_Ghost.OnNewPredictedSnapshot();
-
-	// bestclient
-	m_FastPractice.SyncFromPrediction();
-	// bestclient
+	m_FastPractice.SyncFromPrediction(); // bestclient
 }
 
 void CGameClient::OnActivateEditor()
@@ -4343,19 +4342,25 @@ int CGameClient::IntersectCharacter(vec2 HookPos, vec2 NewPos, vec2 &NewPos2, in
 
 		const CClientData &Data = m_aClients[i];
 
-		if(!Data.m_Active || !m_Snap.m_aCharacters[i].m_Active)
+		// bestclient
+		const bool Practice = m_FastPractice.IsPracticeParticipant(OwnId);
+		if(!Data.m_Active || Practice != m_FastPractice.IsPracticeParticipant(i) || !ViewCharacter(i).m_Active)
 			continue;
-
-		CNetObj_Character Prev = m_Snap.m_aCharacters[i].m_Prev;
-		CNetObj_Character Player = m_Snap.m_aCharacters[i].m_Cur;
-
-		vec2 Position = mix(vec2(Prev.m_X, Prev.m_Y), vec2(Player.m_X, Player.m_Y), Client()->IntraGameTick(g_Config.m_ClDummy));
-
-		bool IsOneSuper = Data.m_Super || OwnClientData.m_Super;
-		bool IsOneSolo = Data.m_Solo || OwnClientData.m_Solo;
-
-		if(!IsOneSuper && (!m_Teams.SameTeam(i, OwnId) || IsOneSolo || OwnClientData.m_HookHitDisabled))
-			continue;
+		vec2 Position = Data.m_RenderPos;
+		if(Practice)
+		{
+			if(!OwnClientData.m_Predicted.m_Super && !Data.m_Predicted.m_Super &&
+				(!m_FastPractice.PracticeWorld().m_Teams.SameTeam(i, OwnId) || Data.m_Predicted.m_Solo || OwnClientData.m_Predicted.m_Solo || OwnClientData.m_Predicted.m_HookHitDisabled))
+				continue;
+		}
+		else
+		{
+			const auto &Snap = m_Snap.m_aCharacters[i];
+			Position = mix(vec2(Snap.m_Prev.m_X, Snap.m_Prev.m_Y), vec2(Snap.m_Cur.m_X, Snap.m_Cur.m_Y), Client()->IntraGameTick(g_Config.m_ClDummy));
+			if(!Data.m_Super && !OwnClientData.m_Super && (!m_Teams.SameTeam(i, OwnId) || Data.m_Solo || OwnClientData.m_Solo || OwnClientData.m_HookHitDisabled))
+				continue;
+		}
+		// bestclient
 
 		vec2 ClosestPoint;
 		if(closest_point_on_line(HookPos, NewPos, Position, ClosestPoint))
@@ -4473,9 +4478,6 @@ void CGameClient::UpdatePrediction()
 	m_GameWorld.m_WorldConfig.m_NoWeakHookAndBounce = m_GameInfo.m_NoWeakHookAndBounce;
 	m_GameWorld.m_WorldConfig.m_PredictEvents = m_GameInfo.m_PredictEvents;
 	m_GameWorld.m_WorldConfig.m_OldLaser = m_GameInfo.m_OldLaser;
-	// bestclient
-	m_GameWorld.m_WorldConfig.m_PredictTeleports = false;
-	// bestclient
 
 	if(!m_Snap.m_pLocalCharacter)
 	{
@@ -4531,8 +4533,8 @@ void CGameClient::UpdatePrediction()
 		CNetObj_PlayerInput PracticeNeutralDummyInput{};
 		if(PracticeEnabled)
 		{
-			m_FastPractice.BuildNeutralInput(PracticeNeutralInput, m_IsDummySwapping != 0, true);
-			m_FastPractice.BuildNeutralInput(PracticeNeutralDummyInput, (m_IsDummySwapping ^ 1) != 0, true);
+			m_FastPractice.BuildNeutralInput(PracticeNeutralInput, m_IsDummySwapping != 0);
+			m_FastPractice.BuildNeutralInput(PracticeNeutralDummyInput, (m_IsDummySwapping ^ 1) != 0);
 		}
 		// bestclient
 		for(int Tick = m_GameWorld.GameTick() + 1; Tick <= Client()->GameTick(g_Config.m_ClDummy); Tick++)
@@ -4587,8 +4589,8 @@ void CGameClient::UpdatePrediction()
 		{
 			CNetObj_PlayerInput PracticeNeutralInput{};
 			CNetObj_PlayerInput PracticeNeutralDummyInput{};
-			m_FastPractice.BuildNeutralInput(PracticeNeutralInput, m_IsDummySwapping != 0, true);
-			m_FastPractice.BuildNeutralInput(PracticeNeutralDummyInput, (m_IsDummySwapping ^ 1) != 0, true);
+			m_FastPractice.BuildNeutralInput(PracticeNeutralInput, m_IsDummySwapping != 0);
+			m_FastPractice.BuildNeutralInput(PracticeNeutralDummyInput, (m_IsDummySwapping ^ 1) != 0);
 			if(pLocalChar)
 				pLocalChar->SetInput(&PracticeNeutralInput);
 			if(pDummyChar)
@@ -4639,9 +4641,9 @@ void CGameClient::UpdatePrediction()
 void CGameClient::UpdateSpectatorCursor()
 {
 	int CursorOwnerId = m_Snap.m_LocalClientId;
-	if(m_Snap.m_SpecInfo.m_Active)
+	if(ViewSpecInfo().m_Active) // bestclient
 	{
-		CursorOwnerId = m_Snap.m_SpecInfo.m_SpectatorId;
+		CursorOwnerId = ViewSpecInfo().m_SpectatorId; // bestclient
 	}
 
 	if(CursorOwnerId != m_CursorInfo.m_CursorOwnerId)
@@ -4661,7 +4663,10 @@ void CGameClient::UpdateSpectatorCursor()
 
 	const CSnapState::CCharacterInfo &CharInfo = m_Snap.m_aCharacters[CursorOwnerId];
 	const CClientData &CursorOwnerClient = m_aClients[CursorOwnerId];
-	if(!CharInfo.m_HasExtendedDisplayInfo || !CursorOwnerClient.m_Active || (!g_Config.m_Debug && CursorOwnerClient.m_Paused))
+	// bestclient
+	CCharacter *pPractice = m_FastPractice.Active() ? m_FastPractice.PracticeWorld().GetCharacterById(CursorOwnerId) : nullptr;
+	if(!pPractice && (!CharInfo.m_HasExtendedDisplayInfo || !CursorOwnerClient.m_Active || (!g_Config.m_Debug && CursorOwnerClient.m_Paused)))
+	// bestclient
 	{
 		// hide cursor when the spectating player is paused
 		m_CursorInfo.m_Available = false;
@@ -4671,9 +4676,9 @@ void CGameClient::UpdateSpectatorCursor()
 
 	m_CursorInfo.m_Available = true;
 	m_CursorInfo.m_Position = CursorOwnerClient.m_RenderPos;
-	m_CursorInfo.m_Weapon = CharInfo.m_Cur.m_Weapon;
+	m_CursorInfo.m_Weapon = pPractice ? pPractice->GetActiveWeapon() : CharInfo.m_Cur.m_Weapon; // bestclient
 
-	const vec2 Target = vec2(CharInfo.m_ExtendedData.m_TargetX, CharInfo.m_ExtendedData.m_TargetY);
+	const vec2 Target = pPractice ? vec2(pPractice->LatestInput()->m_TargetX, pPractice->LatestInput()->m_TargetY) : vec2(CharInfo.m_ExtendedData.m_TargetX, CharInfo.m_ExtendedData.m_TargetY); // bestclient
 
 	if(IsDemoPlaybackPaused())
 	{
@@ -4771,12 +4776,12 @@ void CGameClient::UpdateSpectatorCursor()
 
 	if(l > 0.0001f) // make sure that this isn't 0
 	{
-		float OffsetAmount = std::max(l - m_Snap.m_SpecInfo.m_Deadzone, 0.0f) * (m_Snap.m_SpecInfo.m_FollowFactor / 100.0f);
+		float OffsetAmount = std::max(l - ViewSpecInfo().m_Deadzone, 0.0f) * (ViewSpecInfo().m_FollowFactor / 100.0f); // bestclient
 		TargetCameraOffset = normalize(m_CursorInfo.m_Target) * OffsetAmount;
 	}
 
 	// if we are in auto spec mode, use camera zoom to smooth out cursor transitions
-	const float Zoom = (m_Camera.m_Zooming && m_Camera.m_AutoSpecCameraZooming) ? m_Camera.m_Zoom : m_Snap.m_SpecInfo.m_Zoom;
+	const float Zoom = (m_Camera.m_Zooming && m_Camera.m_AutoSpecCameraZooming) ? m_Camera.m_Zoom : ViewSpecInfo().m_Zoom; // bestclient
 	m_CursorInfo.m_WorldTarget = m_CursorInfo.m_Position + (m_CursorInfo.m_Target - TargetCameraOffset) * Zoom + TargetCameraOffset;
 }
 
@@ -4804,12 +4809,12 @@ void CGameClient::UpdateRenderedCharacters()
 
 	if(CloudInputMode)
 	{
-		for(int i = 0; i < MAX_CLIENTS; i++)
+		for(auto &Client : m_aClients)
 		{
-			m_aClients[i].m_aSmoothStart[0] = 0;
-			m_aClients[i].m_aSmoothStart[1] = 0;
+			Client.m_aSmoothStart[0] = 0;
+			Client.m_aSmoothStart[1] = 0;
 			if(!FastInputOthers)
-				m_aClients[i].m_ValidAntipingSmooth = false;
+				Client.m_ValidAntipingSmooth = false;
 		}
 	}
 	// bestclient
@@ -4845,30 +4850,10 @@ void CGameClient::UpdateRenderedCharacters()
 
 		if(IsPracticeParticipant && pChar)
 		{
-			CNetObj_Character FastPrev{};
-			CNetObj_Character FastCur{};
-			if(m_FastPractice.GetFastInputRenderCharacter(i, FastPrev, FastCur))
-			{
-				m_aClients[i].m_RenderPrev = FastPrev;
-				m_aClients[i].m_RenderCur = FastCur;
-			}
-			else
-			{
-				m_aClients[i].m_Predicted.Write(&m_aClients[i].m_RenderCur);
-				m_aClients[i].m_PrevPredicted.Write(&m_aClients[i].m_RenderPrev);
-				m_aClients[i].m_RenderCur.m_AttackTick = pChar->GetAttackTick();
-				m_aClients[i].m_RenderCur.m_Weapon = m_aClients[i].m_Predicted.m_ActiveWeapon;
-				if(m_aClients[i].m_Predicted.m_DeepFrozen)
-					m_aClients[i].m_RenderCur.m_Emote = EMOTE_PAIN;
-				else if(m_aClients[i].m_Predicted.m_FreezeEnd != 0 || m_aClients[i].m_Predicted.m_LiveFrozen)
-					m_aClients[i].m_RenderCur.m_Emote = EMOTE_BLINK;
-				else if(m_Snap.m_aCharacters[i].m_Active)
-					m_aClients[i].m_RenderCur.m_Emote = m_Snap.m_aCharacters[i].m_Cur.m_Emote;
-				else
-					m_aClients[i].m_RenderCur.m_Emote = EMOTE_NORMAL;
-				m_aClients[i].m_RenderPrev.m_Emote = m_aClients[i].m_RenderCur.m_Emote;
-			}
-
+			m_FastPractice.UpdateCharacterView(i);
+			const auto &View = ViewCharacter(i);
+			m_aClients[i].m_RenderPrev = View.m_Prev;
+			m_aClients[i].m_RenderCur = View.m_Cur;
 			m_aClients[i].m_IsPredicted = true;
 			m_aClients[i].m_IsPredictedLocal = (i == PracticeControlledId || i == PracticePartnerId);
 
@@ -4877,9 +4862,16 @@ void CGameClient::UpdateRenderedCharacters()
 				vec2(m_aClients[i].m_RenderCur.m_X, m_aClients[i].m_RenderCur.m_Y),
 				Client()->PredIntraGameTick(g_Config.m_ClDummy));
 			// bestclient
-			if(MeowClientInputMode)
+			if(CloudInputMode && m_FastPractice.Playing())
+			{
+				int Tick = Client()->PredGameTick(g_Config.m_ClDummy);
+				float Intra = Client()->PredIntraGameTick(g_Config.m_ClDummy);
+				m_CloudInput.ApplyOffset(*this, i, Tick, Intra);
+				m_CloudInput.TryGetPredPos(*this, i, Tick, Intra, Pos);
+			}
+			else if(MeowClientInputMode)
 				m_FastPractice.GetMeowClientRenderPosition(i, Pos);
-			else if(HasFastInput && !CloudInputMode && !m_Snap.m_SpecInfo.m_Active)
+			else if(HasFastInput && !CloudInputMode && m_FastPractice.Playing())
 			{
 				float PredIntraTick = Client()->PredIntraGameTick(g_Config.m_ClDummy);
 				int PredTick = Client()->PredGameTick(g_Config.m_ClDummy);
@@ -4980,13 +4972,13 @@ void CGameClient::UpdateRenderedCharacters()
 	}
 }
 
-void CGameClient::HandlePredictedEvents(const int Tick)
+void CGameClient::HandlePredictedEvents(const int Tick, CGameWorld &World) // bestclient
 {
 	const float Alpha = 1.0f;
 	const float Volume = 1.0f;
 
-	auto EventsIterator = m_PredictedWorld.m_PredictedEvents.begin();
-	while(EventsIterator != m_PredictedWorld.m_PredictedEvents.end())
+	auto EventsIterator = World.m_PredictedEvents.begin();
+	while(EventsIterator != World.m_PredictedEvents.end())
 	{
 		if(!EventsIterator->m_Handled && EventsIterator->m_Tick <= Tick)
 		{
@@ -4994,7 +4986,7 @@ void CGameClient::HandlePredictedEvents(const int Tick)
 			{
 				if(m_GameInfo.m_RaceSounds && ((EventsIterator->m_ExtraInfo == SOUND_GUN_FIRE && !g_Config.m_SndGun) || (EventsIterator->m_ExtraInfo == SOUND_PLAYER_PAIN_LONG && !g_Config.m_SndLongPain)))
 				{
-					EventsIterator = m_PredictedWorld.m_PredictedEvents.erase(EventsIterator);
+					EventsIterator = World.m_PredictedEvents.erase(EventsIterator);
 					continue;
 				}
 				m_Sounds.PlayAt(CSounds::CHN_WORLD, EventsIterator->m_ExtraInfo, 1.0f, EventsIterator->m_Pos);
@@ -5021,7 +5013,7 @@ void CGameClient::HandlePredictedEvents(const int Tick)
 		else if(Tick - EventsIterator->m_Tick > 3 * Client()->GameTickSpeed()) // 3 seconds
 		{
 			// remove too old events
-			EventsIterator = m_PredictedWorld.m_PredictedEvents.erase(EventsIterator);
+			EventsIterator = World.m_PredictedEvents.erase(EventsIterator);
 		}
 		else
 		{
@@ -5202,19 +5194,19 @@ vec2 CGameClient::GetFastInputPos(int ClientId)
 
 		vec2 Pos = mix(m_aClients[ClientId].m_PrevPredicted.m_Pos, m_aClients[ClientId].m_Predicted.m_Pos, PredIntraTick);
 
-		const float fFastInput = g_Config.m_BcFInputAmount / 1000.0f;
+		const float FastInputAmount = g_Config.m_BcFInputAmount / 1000.0f;
 		float FastInputIntPart;
-		std::modf(fFastInput, &FastInputIntPart);
+		(void)std::modf(FastInputAmount, &FastInputIntPart);
 		const int FastInputTicks = static_cast<int>(FastInputIntPart);
 
 		static constexpr int SAFE_HORIZON = 2;
 		const int SafeHorizonInt = std::min(FastInputTicks, SAFE_HORIZON);
 		const int SafeTick = PredTick + SafeHorizonInt;
-		const float ExtraTime = fFastInput - static_cast<float>(SafeHorizonInt);
+		const float ExtraTime = FastInputAmount - static_cast<float>(SafeHorizonInt);
 
 		if(SafeTick <= 0 ||
 			m_aClients[ClientId].m_aPredTick[(SafeTick - 1) % 200] < Client()->PrevGameTick(g_Config.m_ClDummy) ||
-			m_aClients[ClientId].m_aPredTick[SafeTick % 200] > Client()->PredGameTick(g_Config.m_ClDummy) + static_cast<int>(std::ceil(fFastInput)))
+			m_aClients[ClientId].m_aPredTick[SafeTick % 200] > Client()->PredGameTick(g_Config.m_ClDummy) + static_cast<int>(std::ceil(FastInputAmount)))
 		{
 			s_OffsetInit[ClientId] = false;
 			return Pos;
@@ -5676,11 +5668,6 @@ std::shared_ptr<CManagedTeeRenderInfo> CGameClient::CreateManagedTeeRenderInfo(c
 	return pManagedTeeRenderInfo;
 }
 
-std::shared_ptr<CManagedTeeRenderInfo> CGameClient::CreateManagedTeeRenderInfo(const CClientData &Client)
-{
-	return CreateManagedTeeRenderInfo(Client.m_RenderInfo, Client.ToSkinDescriptor());
-}
-
 void CGameClient::UpdateManagedTeeRenderInfos()
 {
 	while(!m_vpManagedTeeRenderInfos.empty())
@@ -5776,9 +5763,17 @@ void CGameClient::LoadMapSettings()
 		if(!(pItem->m_Settings > -1))
 			break;
 
-		int Size = Map()->GetDataSize(pItem->m_Settings);
-		char *pSettings = (char *)Map()->GetData(pItem->m_Settings);
-		char *pNext = pSettings;
+		// bestclient
+		const char *pSettings = static_cast<const char *>(Map()->GetData(pItem->m_Settings));
+		const int Size = Map()->GetDataSize(pItem->m_Settings);
+		if(!pSettings || Size <= 0 || pSettings[Size - 1] != '\0')
+		{
+			log_error("map", "Invalid map settings block");
+			Map()->UnloadData(pItem->m_Settings);
+			break;
+		}
+		const char *pNext = pSettings;
+		// bestclient
 		Console()->SetUnknownCommandCallback(UnknownMapSettingCallback, nullptr);
 		while(pNext < pSettings + Size)
 		{
@@ -6194,8 +6189,6 @@ const char *CGameClient::GetComponentName(const CComponent *pComp) const
 		return "Particles.RenderExplosions";
 	if(pComp == &m_NamePlates)
 		return "NamePlates";
-	if(pComp == &m_GifBubbles)
-		return "GifBubbles";
 	if(pComp == &m_ChatBubbles)
 		return "ChatBubbles";
 	if(pComp == &m_PhysicBalls)

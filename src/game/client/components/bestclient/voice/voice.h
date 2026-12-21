@@ -4,31 +4,52 @@
 
 #include "protocol.h"
 
-#include <game/client/component.h>
-#include <game/client/ui.h>
-
 #include <base/net.h>
 #include <base/vmath.h>
 
 #include <engine/console.h>
 #include <engine/shared/host_lookup.h>
 
+#include <game/client/component.h>
+#include <game/client/ui.h>
+
 #include <SDL_audio.h>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <memory>
 #include <limits>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
+struct CVoiceTransport;
 struct OpusEncoder;
 struct OpusDecoder;
 class IHttpRequest;
+
+namespace BestClientVoice
+{
+	template<size_t Capacity>
+	class CFixedSampleRingBuffer
+	{
+	public:
+		size_t PushBack(const int16_t *pData, size_t Count);
+		size_t PopFront(int16_t *pDst, size_t Count);
+		size_t DiscardFront(size_t Count);
+		size_t Size() const;
+		void Clear();
+
+	private:
+		std::array<int16_t, Capacity> m_aData = {};
+		size_t m_Head = 0;
+		size_t m_Size = 0;
+	};
+}
 
 class CVoiceChat : public CComponent
 {
@@ -68,75 +89,6 @@ public:
 	bool TryHandleChatCommand(const char *pLine);
 
 private:
-	template<size_t Capacity>
-	class CFixedSampleRingBuffer
-	{
-	public:
-		size_t PushBack(const int16_t *pData, size_t Count)
-		{
-			if(Count == 0 || pData == nullptr || Capacity == 0)
-				return 0;
-
-			if(Count >= Capacity)
-			{
-				pData += Count - Capacity;
-				Count = Capacity;
-				Clear();
-			}
-
-			const size_t Overflow = m_Size + Count > Capacity ? m_Size + Count - Capacity : 0;
-			if(Overflow > 0)
-				DiscardFront(Overflow);
-
-			size_t Tail = (m_Head + m_Size) % Capacity;
-			size_t Remaining = Count;
-			size_t Offset = 0;
-			while(Remaining > 0)
-			{
-				const size_t Chunk = std::min(Remaining, Capacity - Tail);
-				for(size_t i = 0; i < Chunk; ++i)
-					m_aData[Tail + i] = pData[Offset + i];
-				Tail = (Tail + Chunk) % Capacity;
-				Offset += Chunk;
-				Remaining -= Chunk;
-			}
-			m_Size += Count;
-			return Overflow;
-		}
-
-		size_t PopFront(int16_t *pDst, size_t Count)
-		{
-			if(Count == 0 || pDst == nullptr)
-				return 0;
-			const size_t Actual = std::min(Count, m_Size);
-			for(size_t i = 0; i < Actual; ++i)
-				pDst[i] = m_aData[(m_Head + i) % Capacity];
-			DiscardFront(Actual);
-			return Actual;
-		}
-
-		size_t DiscardFront(size_t Count)
-		{
-			const size_t Actual = std::min(Count, m_Size);
-			m_Head = (m_Head + Actual) % Capacity;
-			m_Size -= Actual;
-			return Actual;
-		}
-
-		size_t Size() const { return m_Size; }
-		constexpr size_t CapacityValue() const { return Capacity; }
-		void Clear()
-		{
-			m_Head = 0;
-			m_Size = 0;
-		}
-
-	private:
-		std::array<int16_t, Capacity> m_aData = {};
-		size_t m_Head = 0;
-		size_t m_Size = 0;
-	};
-
 	enum ERuntimeState
 	{
 		RUNTIME_STOPPED = 0,
@@ -156,7 +108,7 @@ private:
 	struct CRemotePeer
 	{
 		OpusDecoder *m_pDecoder = nullptr;
-		CFixedSampleRingBuffer<BestClientVoice::FRAME_SIZE * 8> m_DecodedPcm;
+		BestClientVoice::CFixedSampleRingBuffer<BestClientVoice::FRAME_SIZE * 8> m_DecodedPcm;
 		int64_t m_LastReceiveTick = 0;
 		int64_t m_LastArrivalTick = 0;
 		uint16_t m_LastSequence = 0;
@@ -172,14 +124,27 @@ private:
 	struct CVoiceServerEntry
 	{
 		std::string m_Name;
-		std::string m_Address;
-		int m_Flag = 0;
 		NETADDR m_Addr = NETADDR_ZEROED;
-		bool m_HasAddr = false;
 		int m_PingMs = -1;
-		uint16_t m_PingToken = 0;
+		std::string m_Address;
+		std::shared_ptr<CVoiceTransport> m_pPing;
 		int64_t m_LastPingSendTick = 0;
-		bool m_PingInFlight = false;
+	};
+
+	class CServerListJob : public IJob
+	{
+		std::shared_ptr<IHttpRequest> m_pTask;
+		void Run() override;
+
+	public:
+		explicit CServerListJob(const std::shared_ptr<IHttpRequest> &pTask) :
+			m_pTask(pTask)
+		{
+			Abortable(true);
+		}
+		std::vector<CVoiceServerEntry> m_vServers;
+		std::vector<CVoiceServerEntry> m_vPreview;
+		std::atomic<bool> m_PreviewReady{false};
 	};
 
 	enum class EVoiceNetOpen
@@ -189,9 +154,10 @@ private:
 		READY,
 	};
 
-	NETSOCKET m_Socket = nullptr;
-	NETSOCKET m_SecondarySocket = nullptr;
-	NETSOCKET m_ServerListPingSocket = nullptr;
+	std::shared_ptr<CVoiceTransport> m_Socket;
+	std::shared_ptr<CVoiceTransport> m_SecondarySocket;
+	bool m_SecureConnectFailed = false;
+	int64_t m_SecondaryRetryTick = 0;
 	NETADDR m_ServerAddr = NETADDR_ZEROED;
 	std::shared_ptr<CHostLookup> m_pHostLookup;
 	bool m_HasServerAddr = false;
@@ -225,8 +191,8 @@ private:
 	SDL_AudioSpec m_PlaybackSpec = {};
 	OpusEncoder *m_pEncoder = nullptr;
 
-	CFixedSampleRingBuffer<BestClientVoice::SAMPLE_RATE * 2> m_CapturePcm;
-	CFixedSampleRingBuffer<BestClientVoice::SAMPLE_RATE * 2> m_MicMonitorPcm;
+	BestClientVoice::CFixedSampleRingBuffer<BestClientVoice::SAMPLE_RATE * 2> m_CapturePcm;
+	BestClientVoice::CFixedSampleRingBuffer<BestClientVoice::SAMPLE_RATE * 2> m_MicMonitorPcm;
 	std::unordered_map<uint16_t, CRemotePeer> m_Peers;
 	std::unordered_map<uint16_t, int> m_PeerVolumePercent;
 	std::unordered_set<std::string> m_MutedNameKeys;
@@ -268,6 +234,7 @@ private:
 	std::vector<CVoiceServerEntry> m_vServerEntries;
 	std::vector<CButtonContainer> m_ServerRowButtons;
 	std::shared_ptr<IHttpRequest> m_pServerListTask = nullptr;
+	std::shared_ptr<CServerListJob> m_pServerListJob;
 	std::string m_AdvertisedRoomKey;
 	std::string m_AdvertisedPlayerName;
 	int m_AdvertisedGameClientId = BestClientVoice::INVALID_GAME_CLIENT_ID - 1;
@@ -335,7 +302,7 @@ private:
 	void ClearPeerState();
 	void SendHello();
 	void SendHelloSecondary();
-	void SendHelloResponse(NETSOCKET Socket, const uint8_t *pNonce, const std::vector<uint8_t> &vHelloPayload);
+	void SendHelloResponse(CVoiceTransport *pSocket, const uint8_t *pNonce, const std::vector<uint8_t> &vHelloPayload);
 	void SendGoodbye();
 	void SendGoodbyeSecondary();
 	void SendVoiceFrame(const uint8_t *pOpusData, int OpusSize, int Team, vec2 Position);
@@ -374,7 +341,7 @@ private:
 	void FinishServerList();
 	void ResetServerListTask();
 	void StartServerListPings();
-	void CloseServerListPingSocket();
+	void StopServerListPings();
 	void LoadMutedNamesFromFile();
 	void SaveMutedNamesToFile();
 	void SyncNameLists();

@@ -136,7 +136,7 @@ void CPhysicBalls::ConResetPhysicBalls(IConsole::IResult *pResult, void *pUserDa
 
 vec2 CPhysicBalls::GetCursorWorldPos() const
 {
-	if(GameClient()->m_Snap.m_SpecInfo.m_Active)
+	if(GameClient()->ViewSpecInfo().m_Active)
 		return GameClient()->m_Camera.m_Center;
 
 	vec2 Target = GameClient()->m_Controls.m_aMousePos[g_Config.m_ClDummy];
@@ -146,7 +146,7 @@ vec2 CPhysicBalls::GetCursorWorldPos() const
 
 	if(l > 0.0001f)
 	{
-		float OffsetAmount = std::max(l - GameClient()->m_Snap.m_SpecInfo.m_Deadzone, 0.0f) * (GameClient()->m_Snap.m_SpecInfo.m_FollowFactor / 100.0f);
+		float OffsetAmount = std::max(l - GameClient()->ViewSpecInfo().m_Deadzone, 0.0f) * (GameClient()->ViewSpecInfo().m_FollowFactor / 100.0f);
 		TargetCameraOffset = normalize(Target) * OffsetAmount;
 	}
 
@@ -162,7 +162,7 @@ vec2 CPhysicBalls::PlayerPos(float BallSize) const
 		return GameClient()->m_Camera.m_Center;
 
 	auto GetPos = [&]() -> vec2 {
-		if(GameClient()->m_Snap.m_SpecInfo.m_Active)
+		if(GameClient()->ViewSpecInfo().m_Active)
 			return GameClient()->m_Camera.m_Center;
 
 		int ClientId = GameClient()->m_Snap.m_LocalClientId;
@@ -231,7 +231,7 @@ void CPhysicBalls::UpdateStepState()
 	m_CursorWorldPos = GetCursorWorldPos();
 	m_FireHeld = HoldingFire();
 	m_FirePressed = PressedFire();
-	m_Weapon = GameClient()->m_Snap.m_SpecInfo.m_Active ? WEAPON_GUN : CurrentWeapon();
+	m_Weapon = GameClient()->ViewSpecInfo().m_Active ? WEAPON_GUN : CurrentWeapon();
 
 	m_vPlayerColliders.clear();
 	if(LocalId < 0 || !GameClient()->m_Snap.m_apPlayerInfos[LocalId])
@@ -245,7 +245,7 @@ void CPhysicBalls::UpdateStepState()
 			continue;
 
 		const CGameClient::CClientData &Client = GameClient()->m_aClients[ClientId];
-		if(!Client.m_Active || !GameClient()->m_Snap.m_aCharacters[ClientId].m_Active)
+		if(!Client.m_Active || !GameClient()->ViewCharacter(ClientId).m_Active)
 			continue;
 		if(ClientId != LocalId)
 		{
@@ -301,10 +301,10 @@ void CPhysicBalls::DoPlayerCollisions(CBall *pBall, float Elasticity) const
 
 void CPhysicBalls::CellOf(vec2 Pos, int *pCellX, int *pCellY) const
 {
-	const float x = std::isfinite(Pos.x) ? std::clamp(Pos.x / m_GridCellSize, -1.0e6f, 1.0e6f) : 0.0f;
-	const float y = std::isfinite(Pos.y) ? std::clamp(Pos.y / m_GridCellSize, -1.0e6f, 1.0e6f) : 0.0f;
-	*pCellX = (int)std::floor(x);
-	*pCellY = (int)std::floor(y);
+	const float X = std::isfinite(Pos.x) ? std::clamp(Pos.x / m_GridCellSize, -1.0e6f, 1.0e6f) : 0.0f;
+	const float Y = std::isfinite(Pos.y) ? std::clamp(Pos.y / m_GridCellSize, -1.0e6f, 1.0e6f) : 0.0f;
+	*pCellX = (int)std::floor(X);
+	*pCellY = (int)std::floor(Y);
 }
 
 void CPhysicBalls::BuildBroadphase()
@@ -448,15 +448,15 @@ void CPhysicBalls::DoBallCollisions(float Elasticity)
 
 					for(uint32_t k = m_vBucketStart[Bucket]; k < m_vBucketStart[Bucket + 1]; k++)
 					{
-						const int j = m_vBucketBalls[k];
+						const int J = m_vBucketBalls[k];
 
-						if(j <= i)
+						if(J <= i)
 							continue;
 
-						if(m_vBallCellKeys[j] != NeighbourKey)
+						if(m_vBallCellKeys[J] != NeighbourKey)
 							continue;
 
-						if(ResolveBallPair(&m_vBalls[i], &m_vBalls[j], Elasticity, ApplyImpulse))
+						if(ResolveBallPair(&m_vBalls[i], &m_vBalls[J], Elasticity, ApplyImpulse))
 							AnyContact = true;
 					}
 				}
@@ -847,7 +847,7 @@ void CPhysicBalls::OnExplosion(vec2 Pos, bool SameTeam)
 {
 	if(!SameTeam)
 		return;
-	if(GameClient()->m_Snap.m_SpecInfo.m_Active)
+	if(GameClient()->ViewSpecInfo().m_Active)
 		return;
 
 	constexpr float Radius = 200.0f;

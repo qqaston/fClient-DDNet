@@ -50,7 +50,7 @@
 namespace
 {
 	constexpr char HOST[] = "https://teedata.net";
-	constexpr int PAGE_SIZE = 100;
+	constexpr int CATALOG_PAGE_SIZE = 100;
 	constexpr int RESULTS_PER_PAGE = 24;
 	constexpr size_t MAX_REQUEST_URL_LENGTH = 255;
 	constexpr int MAX_PAGES = 25;
@@ -411,7 +411,7 @@ namespace
 			const json_value *pResult = json_object_get(pJson.get(), "result");
 			const json_value *pItems = json_object_get(pResult, "items");
 			const int64_t Total = JsonInt(json_object_get(pResult, "totalCount"), -1);
-			if(pItems->type != json_array || json_array_length(pItems) > PAGE_SIZE || Total < 0)
+			if(pItems->type != json_array || json_array_length(pItems) > CATALOG_PAGE_SIZE || Total < 0)
 				return;
 			m_Total = Total;
 			m_Count = json_array_length(pItems);
@@ -854,10 +854,10 @@ class CAssetCatalog::CImpl
 				m_IndexCategory = m_Tab;
 			else
 			{
-				const auto Pending = std::find(m_aIndexPending.begin(), m_aIndexPending.end(), true);
-				if(Pending == m_aIndexPending.end())
+				const decltype(m_aIndexPending)::const_iterator Pending = std::find(m_aIndexPending.cbegin(), m_aIndexPending.cend(), true);
+				if(Pending == m_aIndexPending.cend())
 					return;
-				m_IndexCategory = Pending - m_aIndexPending.begin();
+				m_IndexCategory = Pending - m_aIndexPending.cbegin();
 			}
 			m_aIndexPending[m_IndexCategory] = false;
 			m_aIndexAttempted[m_IndexCategory] = true;
@@ -882,9 +882,9 @@ class CAssetCatalog::CImpl
 			{
 				for(auto &Asset : m_pIndexJob->m_vAssets)
 					m_Staged.insert_or_assign(Asset.m_Key.m_Id, std::move(Asset));
-				if((m_IndexPage - 1) * PAGE_SIZE + m_pIndexJob->m_Count >= m_pIndexJob->m_Total)
+				if((m_IndexPage - 1) * CATALOG_PAGE_SIZE + m_pIndexJob->m_Count >= m_pIndexJob->m_Total)
 					FinishCategory(true);
-				else if(m_pIndexJob->m_Count < PAGE_SIZE || m_IndexPage == MAX_PAGES)
+				else if(m_pIndexJob->m_Count < CATALOG_PAGE_SIZE || m_IndexPage == MAX_PAGES)
 					FinishCategory(false);
 				else
 					++m_IndexPage;
@@ -894,15 +894,20 @@ class CAssetCatalog::CImpl
 		if(m_IndexCategory >= 0 && !m_pIndexRequest && !m_pIndexJob)
 		{
 			char aUrl[256];
-			str_format(aUrl, sizeof(aUrl), "%s/api/%s/read?page=%d&limit=%d&sort=name&status=accepted", HOST, aCategories[m_IndexCategory].m_pApi, m_IndexPage, PAGE_SIZE);
+			str_format(aUrl, sizeof(aUrl), "%s/api/%s/read?page=%d&limit=%d&sort=name&status=accepted", HOST, aCategories[m_IndexCategory].m_pApi, m_IndexPage, CATALOG_PAGE_SIZE);
 			m_pIndexRequest = Request(*Game.Http(), aUrl, MAX_INDEX_BYTES, HTTPLOG::FAILURE);
 		}
+	}
+
+	bool IsInstallQueueFull() const
+	{
+		return m_vInstallQueue.size() >= MAX_INSTALL_QUEUE;
 	}
 
 	bool QueueInstall(const SAsset &Asset)
 	{
 		auto &Install = m_Installs[Asset.m_Key];
-		if(Asset.m_Installed || m_vInstallQueue.size() >= MAX_INSTALL_QUEUE || Install.m_State == EInstall::QUEUED || Install.m_pRequest || Install.m_pJob)
+		if(Asset.m_Installed || IsInstallQueueFull() || Install.m_State == EInstall::QUEUED || Install.m_pRequest || Install.m_pJob)
 			return false;
 		Install.m_Asset = Asset;
 		Install.m_State = EInstall::QUEUED;
@@ -1000,10 +1005,10 @@ class CAssetCatalog::CImpl
 
 	void SavePreview(IGraphics &Graphics, CImageInfo *pImage, int64_t Now)
 	{
-		constexpr size_t MAX_TEXTURE_BYTES = 24 * 1024 * 1024;
+		constexpr size_t MaxTextureBytes = 24 * 1024 * 1024;
 		const size_t Charge = pImage ? pImage->DataSize() * 2 : 0;
 		RetirePreview(Graphics, m_ActivePreview);
-		while(!m_Previews.empty() && (m_Previews.size() >= MAX_PREVIEWS || m_PreviewBytes + Charge > MAX_TEXTURE_BYTES))
+		while(!m_Previews.empty() && (m_Previews.size() >= MAX_PREVIEWS || m_PreviewBytes + Charge > MaxTextureBytes))
 		{
 			const auto Oldest = std::min_element(m_Previews.begin(), m_Previews.end(), [](const auto &A, const auto &B) {
 				return A.second.m_LastSeen < B.second.m_LastSeen;
@@ -1289,7 +1294,9 @@ class CAssetCatalog::CImpl
 		const EInstall Transfer = It == m_Installs.end() || It->second.m_Asset.m_Checksum != Asset.m_Checksum ? EInstall::NONE : It->second.m_State;
 		const EInstall Status = Asset.m_Installed ? EInstall::INSTALLED : Transfer;
 		const bool Cancelable = Transfer == EInstall::QUEUED || Transfer == EInstall::VALIDATING || Transfer == EInstall::DOWNLOADING;
-		if(!Asset.m_Installed)
+		if(!Asset.m_Installed && !Cancelable && IsInstallQueueFull())
+			Label(Ui, Row, BcLocalize("Download queue full"), 11.0f, TEXTALIGN_MC);
+		else if(!Asset.m_Installed)
 		{
 			const char *pAction = Cancelable                 ? BcLocalize("Cancel") :
 					      Transfer == EInstall::NONE ? (MapAsset ? Localize("Download") : BcLocalize("Install")) :

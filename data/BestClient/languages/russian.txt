@@ -23,36 +23,8 @@ Choose Better UI
 == Выбрать улучшенный UI
 
 [BestClient]
-Chat Media
-== Чат-медиа
-
-[BestClient]
-Render media previews from chat links
-== Рендерить превью медиа из ссылок в чате
-
-[BestClient]
-Show photos in chat media
-== Показывать фото в чат-медиа
-
-[BestClient]
-Show GIFs in chat media
-== Показывать GIF в чат-медиа
-
-[BestClient]
-Content filtering
-== Фильтр контента
-
-[BestClient]
-Allowed media domains
-== Разрешённые домены медиа
-
-[BestClient]
-Media preview width
-== Ширина превью медиа
-
-[BestClient]
-Hide media bind
-== Бинд скрытия медиа
+Client-side skin
+== Локальный скин
 
 [BestClient]
 Visuals
@@ -593,6 +565,10 @@ Better font
 [BestClient]
 UI Themes
 == Темы UI
+
+[BestClient]
+Seasonal decorations
+== Сезонное оформление
 
 [BestClient]
 Scrollbar
@@ -2579,6 +2555,10 @@ Cancelled
 == Отменено
 
 [BestClient]
+Download queue full
+== Очередь заполнена
+
+[BestClient]
 Download failed
 == Не удалось скачать
 
@@ -2815,7 +2795,7 @@ Doors opened
 
 [BestClient]
 Dummy contact
-== Касание dummy
+== Касание дамми
 
 [BestClient]
 Duplicate physics layer
@@ -2871,7 +2851,7 @@ Invalid door start
 
 [BestClient]
 Invalid dummy position or timer
-== Проверьте положение dummy и таймер
+== Проверьте положение дамми и его таймер
 
 [BestClient]
 Invalid embedded image
@@ -2987,7 +2967,7 @@ Map has too many tiles
 
 [BestClient]
 Missed the dummy
-== Не успел взять dummy
+== Вы не успели коснуться дамми
 
 [BestClient]
 Missing external image. Embed it in the original map first
@@ -3063,11 +3043,11 @@ Platforms overlap
 
 [BestClient]
 Player + dummy
-== Игрок + dummy
+== Игрок и дамми
 
 [BestClient]
 Reach dummy in time
-== Успеть взять dummy
+== Коснуться дамми вовремя
 
 [BestClient]
 Redo
@@ -3107,7 +3087,7 @@ Select the door zone
 
 [BestClient]
 This finish requires a dummy
-== Для совместного финиша нужен dummy
+== Для совместного финиша нужен дамми
 
 [BestClient]
 Timed
@@ -3131,7 +3111,7 @@ Training description is too large
 
 [BestClient]
 Training dummy disconnected
-== Dummy отключился от тренировки
+== Дамми отключился от тренировки
 
 [BestClient]
 Training map checksum mismatch
@@ -3215,7 +3195,7 @@ Selected objects
 
 [BestClient]
 Dummy timer
-== Таймер dummy
+== Таймер дамми
 
 [BestClient]
 Until contact
@@ -3227,11 +3207,11 @@ Contact time
 
 [BestClient]
 No gravity until contact
-== До касания dummy не падает
+== Дамми не падает до касания
 
 [BestClient]
 Passive dummy
-== Пассивный dummy
+== Пассивный дамми
 
 [BestClient]
 When the zone is empty
@@ -3264,3 +3244,75 @@ Map dimensions
 [BestClient]
 File type
 == Тип файла
+
+[BestClient]
+Reset Training Hub?
+== Сбросить раздел тренировок?
+
+[BestClient]
+The map selection and unsaved changes will be cleared.
+== Выбор карты и несохранённые изменения будут сброшены.
+
+[BestClient]
+Discard the entire training draft?
+== Сбросить черновик целиком?
+
+[BestClient]
+Saved files will not be changed.
+== Сохранённые файлы не изменятся.
+
+[BestClient]
+Reset everything
+== Сбросить всё
+
+[BestClient]
+Continue
+== Продолжить
+
+[BestClient]
+Select a training area
+== Выделите зону тренировки
+
+[BestClient]
+Adjust the area or click Next
+== Уточните зону или нажмите «Далее»
+
+[BestClient]
+Add a player start and a finish
+== Добавьте старт игрока и финиш
+
+[BestClient]
+You have unsaved changes.
+== Есть несохранённые изменения.
+
+[BestClient]
+%d s
+== %d с
+
+[BestClient]
+Dummy · %d s
+== Дамми · %d с
+
+[BestClient]
++dummy
+== +дамми
+
+[BestClient]
+Space
+== Пробел
+
+[BestClient]
+NEW
+== НОВОЕ
+
+[BestClient]
+Invalid training switch
+== Некорректный переключатель тренировки
+
+[BestClient]
+Skip MotD
+== Пропускать MotD
+
+[BestClient]
+Hides the server welcome popup when joining. You can still read it in the Info tab.
+== Скрывает приветственное окно сервера при входе. Сообщение можно прочитать во вкладке «Информация».

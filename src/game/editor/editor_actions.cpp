@@ -15,10 +15,8 @@
 CEditorBrushDrawAction::CEditorBrushDrawAction(CEditorMap *pMap, int Group) :
 	IEditorAction(pMap) // bestclient
 {
-	for(size_t k = 0; k < Map()->m_vpGroups[Group]->m_vpLayers.size(); k++)
+	for(const auto &pLayer : Map()->m_vpGroups[Group]->m_vpLayers)
 	{
-		auto pLayer = Map()->m_vpGroups[Group]->m_vpLayers[k];
-
 		if(pLayer->m_Type == LAYERTYPE_TILES)
 		{
 			auto pLayerTiles = std::static_pointer_cast<CLayerTiles>(pLayer);
@@ -137,7 +135,7 @@ void CEditorBrushDrawAction::Apply(bool Undo)
 			{
 				int y = Change.first;
 				const auto &Line = Change.second; // bestclient
-				for(auto &Tile : Line)
+				for(const auto &Tile : Line)
 				{
 					int x = Tile.first;
 					STileStateChange State = Tile.second;
@@ -154,7 +152,7 @@ void CEditorBrushDrawAction::Apply(bool Undo)
 	{
 		int y = SpeedupChange.first;
 		const auto &Line = SpeedupChange.second; // bestclient
-		for(auto &Tile : Line)
+		for(const auto &Tile : Line)
 		{
 			int x = Tile.first;
 			int Index = y * Map()->m_pSpeedupLayer->m_Width + x;
@@ -176,7 +174,7 @@ void CEditorBrushDrawAction::Apply(bool Undo)
 	{
 		int y = TeleChange.first;
 		const auto &Line = TeleChange.second; // bestclient
-		for(auto &Tile : Line)
+		for(const auto &Tile : Line)
 		{
 			int x = Tile.first;
 			int Index = y * Map()->m_pTeleLayer->m_Width + x;
@@ -196,7 +194,7 @@ void CEditorBrushDrawAction::Apply(bool Undo)
 	{
 		int y = SwitchChange.first;
 		const auto &Line = SwitchChange.second; // bestclient
-		for(auto &Tile : Line)
+		for(const auto &Tile : Line)
 		{
 			int x = Tile.first;
 			int Index = y * Map()->m_pSwitchLayer->m_Width + x;
@@ -218,7 +216,7 @@ void CEditorBrushDrawAction::Apply(bool Undo)
 	{
 		int y = TuneChange.first;
 		const auto &Line = TuneChange.second; // bestclient
-		for(auto &Tile : Line)
+		for(const auto &Tile : Line)
 		{
 			int x = Tile.first;
 			int Index = y * Map()->m_pTuneLayer->m_Width + x;
@@ -242,11 +240,16 @@ int GetLayerSubType(const std::shared_ptr<CLayer> &pLayer)
 	if(pLayer->m_Type != LAYERTYPE_TILES)
 		return 0;
 	auto pTiles = std::static_pointer_cast<CLayerTiles>(pLayer);
-	if(pTiles->m_HasFront)   return 1;
-	if(pTiles->m_HasTele)    return 2;
-	if(pTiles->m_HasSpeedup) return 3;
-	if(pTiles->m_HasSwitch)  return 4;
-	if(pTiles->m_HasTune)    return 5;
+	if(pTiles->m_HasFront)
+		return 1;
+	if(pTiles->m_HasTele)
+		return 2;
+	if(pTiles->m_HasSpeedup)
+		return 3;
+	if(pTiles->m_HasSwitch)
+		return 4;
+	if(pTiles->m_HasTune)
+		return 5;
 	return 0;
 }
 // bestclient
@@ -591,7 +594,7 @@ void CEditorActionTileChanges::Apply(bool Undo)
 	{
 		int y = Change.first;
 		const auto &Line = Change.second; // bestclient
-		for(auto &Tile : Line)
+		for(const auto &Tile : Line)
 		{
 			int x = Tile.first;
 			STileStateChange State = Tile.second;

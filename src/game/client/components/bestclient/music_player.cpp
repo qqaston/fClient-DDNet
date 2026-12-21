@@ -1,6 +1,7 @@
 /* Copyright © 2026 BestProject Team */
 #include "music_player.h"
 
+#include "http_json.h"
 #include "hud_extras.h"
 #include "music_player_lyrics.h"
 #include "visualizer/analyzer.h"
@@ -9,6 +10,7 @@
 
 #include <base/color.h>
 #include <base/dbg.h>
+#include <base/lock.h>
 #include <base/math.h>
 #include <base/str.h>
 #include <base/time.h>
@@ -80,21 +82,22 @@
 
 namespace
 {
-	static constexpr int MUSIC_ART_MAX_DIMENSION = 512;
-	static constexpr int MUSIC_ART_MAX_FRAMES = 60;
-	static constexpr int64_t MUSIC_ART_TEXTURE_UPLOAD_BUDGET_US = 1500;
-	static constexpr int MUSIC_ART_MAX_TEXTURE_UPLOADS_PER_FRAME = 1;
-	static constexpr int64_t MUSIC_ARTWORK_RETRY_DELAY_SECONDS = 5;
-	static constexpr int MUSIC_PLAYER_MAX_VISUALIZER_BARS = 12;
-	static constexpr int COVER_BAR_SEGMENTS = 10;
-	static constexpr size_t COVER_TINT_TARGET_SAMPLES = 4096u;
-	static constexpr int COVER_BAR_TINT_X_SAMPLES = 18;
-	static constexpr int COVER_BAR_TINT_Y_SAMPLES = 28;
-	static constexpr float VISUALIZER_ATTACK_RATE = 46.0f;
-	static constexpr float VISUALIZER_RELEASE_RATE = 19.0f;
-	static constexpr int COVER_BAR_TINT_CELLS = MUSIC_PLAYER_MAX_VISUALIZER_BARS * COVER_BAR_SEGMENTS;
+	constexpr size_t MUSIC_ART_MAX_BYTES = 8ull * 1024ull * 1024ull;
+	constexpr int MUSIC_ART_MAX_DIMENSION = 512;
+	constexpr int MUSIC_ART_MAX_FRAMES = 60;
+	constexpr int64_t MUSIC_ART_TEXTURE_UPLOAD_BUDGET_US = 1500;
+	constexpr int MUSIC_ART_MAX_TEXTURE_UPLOADS_PER_FRAME = 1;
+	constexpr int64_t MUSIC_ARTWORK_RETRY_DELAY_SECONDS = 5;
+	constexpr int MUSIC_PLAYER_MAX_VISUALIZER_BARS = 12;
+	constexpr int COVER_BAR_SEGMENTS = 10;
+	constexpr size_t COVER_TINT_TARGET_SAMPLES = 4096u;
+	constexpr int COVER_BAR_TINT_X_SAMPLES = 18;
+	constexpr int COVER_BAR_TINT_Y_SAMPLES = 28;
+	constexpr float VISUALIZER_ATTACK_RATE = 46.0f;
+	constexpr float VISUALIZER_RELEASE_RATE = 19.0f;
+	constexpr int COVER_BAR_TINT_CELLS = MUSIC_PLAYER_MAX_VISUALIZER_BARS * COVER_BAR_SEGMENTS;
 
-	static CUIRect HudToUiRect(const CUIRect &HudRect, const CUIRect &UiScreen, float HudWidth, float HudHeight)
+	CUIRect HudToUiRect(const CUIRect &HudRect, const CUIRect &UiScreen, float HudWidth, float HudHeight)
 	{
 		CUIRect UiRect;
 		UiRect.x = UiScreen.x + HudRect.x * UiScreen.w / HudWidth;
@@ -104,13 +107,13 @@ namespace
 		return UiRect;
 	}
 
-	static bool MusicPlayerDebugEnabled(int Level)
+	bool MusicPlayerDebugEnabled(int Level)
 	{
 		(void)Level;
 		return false;
 	}
 
-	static void MusicPlayerDebugLog(int Level, const char *pSubsystem, const char *pFmt, ...)
+	void MusicPlayerDebugLog(int Level, const char *pSubsystem, const char *pFmt, ...)
 	{
 		(void)Level;
 		(void)pSubsystem;
@@ -124,7 +127,7 @@ namespace
 		PLAYING,
 	};
 
-	static const char *MusicPlaybackStateName(EMusicPlaybackState State)
+	const char *MusicPlaybackStateName(EMusicPlaybackState State)
 	{
 		switch(State)
 		{
@@ -150,7 +153,7 @@ namespace
 		std::vector<unsigned char> m_vBytes;
 	};
 
-	static std::string MusicVisualizerBinsSummary(const BestClientVisualizer::SVisualizerFrame &Visualizer)
+	std::string MusicVisualizerBinsSummary(const BestClientVisualizer::SVisualizerFrame &Visualizer)
 	{
 		char aBuf[128];
 		str_format(aBuf, sizeof(aBuf), "%.2f,%.2f,%.2f,%.2f",
@@ -180,7 +183,7 @@ namespace
 	};
 
 #if (defined(CONF_PLATFORM_LINUX) && BC_MUSICPLAYER_HAS_DBUS) || BC_MUSICPLAYER_HAS_WINRT
-	static bool ShouldForceOrderedNavigation(const SNowPlayingSnapshot &Snapshot)
+	bool ShouldForceOrderedNavigation(const SNowPlayingSnapshot &Snapshot)
 	{
 		if(!Snapshot.m_Valid)
 			return false;
@@ -190,7 +193,7 @@ namespace
 	}
 #endif
 
-	static uint32_t HashBytes(std::string_view Value)
+	uint32_t HashBytes(std::string_view Value)
 	{
 		uint32_t Hash = 2166136261u;
 		for(const unsigned char Byte : Value)
@@ -201,7 +204,7 @@ namespace
 		return Hash;
 	}
 
-	static uint32_t TrackAnimationSeed(const SNowPlayingSnapshot &Snapshot)
+	uint32_t TrackAnimationSeed(const SNowPlayingSnapshot &Snapshot)
 	{
 		uint32_t Hash = HashBytes(Snapshot.m_ServiceId);
 		Hash ^= HashBytes(Snapshot.m_Title) + 0x9e3779b9u + (Hash << 6) + (Hash >> 2);
@@ -209,14 +212,14 @@ namespace
 		return Hash;
 	}
 
-	static float VisualizerBarPhase(const SNowPlayingSnapshot &Snapshot, int BarIndex)
+	float VisualizerBarPhase(const SNowPlayingSnapshot &Snapshot, int BarIndex)
 	{
 		uint32_t Seed = TrackAnimationSeed(Snapshot) ^ ((uint32_t)(BarIndex + 1) * 0x9e3779b9u);
 		Seed ^= Seed >> 16;
 		return (Seed & 0xffffu) / 65535.0f * 2.0f * pi;
 	}
 
-	static float VisualizerBarTargetLevel(const SNowPlayingSnapshot &Snapshot, float TimeSeconds, float TrackProgress, int BarIndex, int NumBars)
+	float VisualizerBarTargetLevel(const SNowPlayingSnapshot &Snapshot, float TimeSeconds, float TrackProgress, int BarIndex, int NumBars)
 	{
 		const float BarT = BarIndex / std::max(1.0f, (float)(NumBars - 1));
 		const float Centered = BarT * 2.0f - 1.0f;
@@ -257,13 +260,13 @@ namespace
 		virtual void Next() = 0;
 	};
 
-	static bool IsUrlScheme(const std::string &Url, const char *pScheme)
+	bool IsUrlScheme(const std::string &Url, const char *pScheme)
 	{
 		const int SchemeLength = str_length(pScheme);
 		return Url.size() >= static_cast<size_t>(SchemeLength) && str_comp_num(Url.c_str(), pScheme, SchemeLength) == 0;
 	}
 
-	static std::string UrlDecode(std::string_view Encoded)
+	std::string UrlDecode(std::string_view Encoded)
 	{
 		std::string Decoded;
 		Decoded.reserve(Encoded.size());
@@ -300,7 +303,7 @@ namespace
 		return Decoded;
 	}
 
-	static std::string FileUrlToPath(const std::string &Url)
+	std::string FileUrlToPath(const std::string &Url)
 	{
 		if(!IsUrlScheme(Url, "file://"))
 			return Url;
@@ -314,7 +317,7 @@ namespace
 		return UrlDecode(Path);
 	}
 
-	static std::string BuildSnapshotTrackKey(const SNowPlayingSnapshot &Snapshot)
+	std::string BuildSnapshotTrackKey(const SNowPlayingSnapshot &Snapshot)
 	{
 		return Snapshot.m_ServiceId + "|" + Snapshot.m_Title + "|" + Snapshot.m_Artist + "|" + std::to_string(Snapshot.m_DurationMs);
 	}
@@ -360,7 +363,7 @@ namespace
 #endif
 
 #if defined(CONF_PLATFORM_LINUX) && BC_MUSICPLAYER_HAS_DBUS
-	static int MusicServicePriorityScore(std::string_view ServiceId, bool IsCurrentService)
+	int MusicServicePriorityScore(std::string_view ServiceId, bool IsCurrentService)
 	{
 		const int Priority = BestClientVisualizer::PlayerSourcePriority(ServiceId);
 		if(Priority <= (int)BestClientVisualizer::EMediaSourcePriority::DISCORD)
@@ -381,9 +384,19 @@ namespace
 		std::string m_Text;
 	};
 
-	static SGameTimerDisplay BuildGameTimerDisplay(const CNetObj_GameInfo *pGameInfo, int GameTick, int GameTickSpeed, bool ForcePreview)
+	SGameTimerDisplay BuildGameTimerDisplay(const CGameClient *pGameClient, bool ForcePreview)
 	{
 		SGameTimerDisplay Result;
+		char aBuf[32];
+		if(!ForcePreview && pGameClient->m_Training.Active())
+		{
+			pGameClient->m_Training.FormatTimer(aBuf, sizeof(aBuf));
+			Result.m_Valid = true;
+			Result.m_Text = aBuf;
+			return Result;
+		}
+
+		const CNetObj_GameInfo *pGameInfo = pGameClient->m_Snap.m_pGameInfoObj;
 		const bool HasGameInfo = pGameInfo != nullptr;
 		if(!HasGameInfo && !ForcePreview)
 			return Result;
@@ -395,6 +408,8 @@ namespace
 			return Result;
 		}
 
+		const int GameTick = pGameClient->Client()->GameTick(g_Config.m_ClDummy);
+		const int GameTickSpeed = pGameClient->Client()->GameTickSpeed();
 		int Time = 0;
 		if(HasGameInfo && pGameInfo->m_TimeLimit && pGameInfo->m_WarmupTimer <= 0)
 		{
@@ -416,7 +431,6 @@ namespace
 			Time = 12 * 60 + 34;
 		}
 
-		char aBuf[32];
 		str_time((int64_t)Time * 100, ETimeFormat::DAYS, aBuf, sizeof(aBuf));
 		Result.m_Valid = true;
 		Result.m_Text = aBuf;
@@ -932,7 +946,7 @@ namespace
 			{
 				auto Stream = Thumbnail.OpenReadAsync().get();
 				const uint64_t Size = Stream.Size();
-				if(Size == 0 || Size > 8ull * 1024ull * 1024ull)
+				if(Size == 0 || Size > MUSIC_ART_MAX_BYTES)
 					return vBytes;
 
 				WStreams::DataReader Reader(Stream);
@@ -1491,32 +1505,32 @@ namespace
 		CUIRect m_ViewRect{};
 	};
 
-	static float MusicPlayerTextScale()
+	float MusicPlayerTextScale()
 	{
 		return std::clamp(g_Config.m_BcMusicPlayerTextScale / 100.0f, 0.7f, 1.5f);
 	}
 
-	static int MusicPlayerVisualizerColumns()
+	int MusicPlayerVisualizerColumns()
 	{
 		return std::clamp(g_Config.m_BcMusicPlayerVisualizerColumns, 5, 10);
 	}
 
-	static float MusicPlayerVisualizerInnerPadX(bool Compact, float Scale, float WidthScale)
+	float MusicPlayerVisualizerInnerPadX(bool Compact, float Scale, float WidthScale)
 	{
 		return (Compact ? 0.82f : 0.15f) * Scale * WidthScale;
 	}
 
-	static float MusicPlayerVisualizerGap(bool Compact, float Scale, float WidthScale)
+	float MusicPlayerVisualizerGap(bool Compact, float Scale, float WidthScale)
 	{
 		return (Compact ? 0.48f : 0.70f) * Scale * WidthScale + 0.40f * Scale * WidthScale;
 	}
 
-	static float MusicPlayerVisualizerBarWidth(bool Compact, float Scale, float WidthScale)
+	float MusicPlayerVisualizerBarWidth(bool Compact, float Scale, float WidthScale)
 	{
 		return (Compact ? 1.65f : 1.55f) * Scale * WidthScale;
 	}
 
-	static float MusicPlayerVisualizerWidth(bool Compact, float Scale, float WidthScale, float ExpandT)
+	float MusicPlayerVisualizerWidth(bool Compact, float Scale, float WidthScale, float ExpandT)
 	{
 		(void)ExpandT;
 		const int NumBars = MusicPlayerVisualizerColumns();
@@ -1526,7 +1540,7 @@ namespace
 		return InnerPadX * 2.0f + NumBars * BarW + std::max(0, NumBars - 1) * Gap;
 	}
 
-	static float MusicPlayerTextColumnCenterX(const CUIRect &View, float CompactH, float Scale, float WidthScale)
+	float MusicPlayerTextColumnCenterX(const CUIRect &View, float CompactH, float Scale, float WidthScale)
 	{
 		const float VisualW = MusicPlayerVisualizerWidth(true, Scale, WidthScale, 0.0f);
 		const float ArtSize = std::max(0.0f, CompactH - 1.7f * Scale);
@@ -1536,12 +1550,12 @@ namespace
 		return (TextLeft + TextRight) * 0.5f;
 	}
 
-	static std::string MusicPlayerPrimaryText(const SNowPlayingSnapshot &Snapshot)
+	std::string MusicPlayerPrimaryText(const SNowPlayingSnapshot &Snapshot)
 	{
 		return Snapshot.m_Title.empty() ? Localize("No media") : Snapshot.m_Title;
 	}
 
-	static std::string MusicPlayerReferenceDigits(std::string Text)
+	std::string MusicPlayerReferenceDigits(std::string Text)
 	{
 		for(char &Char : Text)
 		{
@@ -1558,10 +1572,10 @@ namespace
 		float m_FontSize = -1.0f;
 		float m_Width = 0.0f;
 	};
-	static constexpr size_t MUSIC_PLAYER_TEXT_CACHE_SIZE = 64;
-	static CMusicPlayerTextWidthCacheEntry s_aMusicPlayerTextWidthCache[MUSIC_PLAYER_TEXT_CACHE_SIZE];
+	constexpr size_t MUSIC_PLAYER_TEXT_CACHE_SIZE = 64;
+	CMusicPlayerTextWidthCacheEntry s_aMusicPlayerTextWidthCache[MUSIC_PLAYER_TEXT_CACHE_SIZE];
 
-	static void InvalidateMusicPlayerTextWidthCache()
+	void InvalidateMusicPlayerTextWidthCache()
 	{
 		for(auto &Entry : s_aMusicPlayerTextWidthCache)
 		{
@@ -1571,7 +1585,7 @@ namespace
 		}
 	}
 
-	static float ComputeMusicPlayerTextWidth(ITextRender *pTextRender, const std::string &Text, float FontSize)
+	float ComputeMusicPlayerTextWidth(ITextRender *pTextRender, const std::string &Text, float FontSize)
 	{
 		if(pTextRender == nullptr)
 			return FontSize * 5.0f;
@@ -1592,32 +1606,32 @@ namespace
 		return Width;
 	}
 
-	static float LyricsBelowTimerFont(float Scale, float TextScale)
+	float LyricsBelowTimerFont(float Scale, float TextScale)
 	{
 		return 5.5f * Scale * TextScale;
 	}
 
-	static float LyricsBelowTimerPadY(float Scale)
+	float LyricsBelowTimerPadY(float Scale)
 	{
 		return 1.15f * Scale;
 	}
 
-	static float LyricsBelowTimerPadX(float Scale, float WidthScale)
+	float LyricsBelowTimerPadX(float Scale, float WidthScale)
 	{
 		return 2.8f * Scale * WidthScale;
 	}
 
-	static float LyricsBelowTimerBlockHeight(float Scale, float TextScale)
+	float LyricsBelowTimerBlockHeight(float Scale, float TextScale)
 	{
 		return LyricsBelowTimerFont(Scale, TextScale) + LyricsBelowTimerPadY(Scale) * 2.0f;
 	}
 
-	static float LyricsBelowTimerFillet(float Scale)
+	float LyricsBelowTimerFillet(float Scale)
 	{
 		return 1.85f * Scale;
 	}
 
-	static void DrawLyricsTimerConcaveJunction(IGraphics *pGraphics, float JunctionX, float JunctionY, float Radius, bool LeftSide, ColorRGBA Color)
+	void DrawLyricsTimerConcaveJunction(IGraphics *pGraphics, float JunctionX, float JunctionY, float Radius, bool LeftSide, ColorRGBA Color)
 	{
 		if(pGraphics == nullptr || Radius <= 0.001f || Color.a <= 0.001f)
 			return;
@@ -1646,7 +1660,7 @@ namespace
 		pGraphics->QuadsEnd();
 	}
 
-	static void DrawRoundedRectBottomGap(IGraphics *pGraphics, float X, float Y, float W, float H, float Radius, int Corners, float GapX0, float GapX1, ColorRGBA Color)
+	void DrawRoundedRectBottomGap(IGraphics *pGraphics, float X, float Y, float W, float H, float Radius, int Corners, float GapX0, float GapX1, ColorRGBA Color)
 	{
 		if(pGraphics == nullptr || W <= 0.0f || H <= 0.0f || Color.a <= 0.001f)
 			return;
@@ -1778,7 +1792,7 @@ namespace
 		pGraphics->QuadsEnd();
 	}
 
-	static CUIRect MakeLyricsTimerTabRect(float TabX, float TabY, float TabWidth, float TabHeight)
+	CUIRect MakeLyricsTimerTabRect(float TabX, float TabY, float TabWidth, float TabHeight)
 	{
 		CUIRect Tab;
 		Tab.x = TabX;
@@ -1788,7 +1802,7 @@ namespace
 		return Tab;
 	}
 
-	static void DrawMusicPlayerPanelWithTimerTab(IGraphics *pGraphics, const CUIRect &View, float TabXIn, float TabWidth, float TabHeight, float Fillet, float Rounding, ColorRGBA Color, float CanvasWidth, float CanvasHeight)
+	void DrawMusicPlayerPanelWithTimerTab(IGraphics *pGraphics, const CUIRect &View, float TabXIn, float TabWidth, float TabHeight, float Fillet, float Rounding, ColorRGBA Color, float CanvasWidth, float CanvasHeight)
 	{
 		if(pGraphics == nullptr || View.w <= 0.0f || View.h <= 0.0f)
 			return;
@@ -1822,7 +1836,7 @@ namespace
 		}
 	}
 
-	static std::string FormatMusicPositionMs(int64_t PositionMs)
+	std::string FormatMusicPositionMs(int64_t PositionMs)
 	{
 		const int TotalSec = (int)(std::max<int64_t>(0, PositionMs) / 1000);
 		const int Minutes = TotalSec / 60;
@@ -1835,7 +1849,7 @@ namespace
 		return aBuf;
 	}
 
-	static float ComputeTrackTitleTextSlotWidth(ITextRender *pTextRender, const SNowPlayingSnapshot &Snapshot, float TitleFont, float Scale, float WidthScale)
+	float ComputeTrackTitleTextSlotWidth(ITextRender *pTextRender, const SNowPlayingSnapshot &Snapshot, float TitleFont, float Scale, float WidthScale)
 	{
 		const float TextWidth = ComputeMusicPlayerTextWidth(pTextRender, MusicPlayerPrimaryText(Snapshot), TitleFont);
 		const float Raw = TextWidth + 3.4f * Scale * WidthScale;
@@ -1843,7 +1857,7 @@ namespace
 		return std::clamp(Raw, 0.0f, MaxSlot);
 	}
 
-	static float ComputeMiniTextSlotWidth(ITextRender *pTextRender, const SNowPlayingSnapshot &Snapshot, const SGameTimerDisplay &GameTimer, float TitleFont, float Scale, float WidthScale, bool LyricsEnabled)
+	float ComputeMiniTextSlotWidth(ITextRender *pTextRender, const SNowPlayingSnapshot &Snapshot, const SGameTimerDisplay &GameTimer, float TitleFont, float Scale, float WidthScale, bool LyricsEnabled)
 	{
 		if(LyricsEnabled)
 			return CMusicPlayerLyrics::LyricsTextSlotWidth(Scale, WidthScale);
@@ -1859,7 +1873,7 @@ namespace
 		return ComputeTrackTitleTextSlotWidth(pTextRender, Snapshot, TitleFont, Scale, WidthScale);
 	}
 
-	static float ComputeStableMiniPositionTextSlotWidth(ITextRender *pTextRender, float TitleFont, float Scale, float WidthScale)
+	float ComputeStableMiniPositionTextSlotWidth(ITextRender *pTextRender, float TitleFont, float Scale, float WidthScale)
 	{
 		SGameTimerDisplay StableTimer;
 		StableTimer.m_Valid = true;
@@ -1867,19 +1881,19 @@ namespace
 		return ComputeMiniTextSlotWidth(pTextRender, SNowPlayingSnapshot(), StableTimer, TitleFont, Scale, WidthScale, false);
 	}
 
-	static float EaseInOutCubic(float t)
+	float EaseInOutCubic(float t)
 	{
 		t = std::clamp(t, 0.0f, 1.0f);
 		return t < 0.5f ? 4.0f * t * t * t : 1.0f - powf(-2.0f * t + 2.0f, 3.0f) * 0.5f;
 	}
 
-	static float ApproachAnim(float Current, float Target, float Delta, float Speed)
+	float ApproachAnim(float Current, float Target, float Delta, float Speed)
 	{
 		const float Step = 1.0f - expf(-std::max(0.0f, Speed) * std::max(0.0f, Delta));
 		return mix(Current, Target, std::clamp(Step, 0.0f, 1.0f));
 	}
 
-	static ColorRGBA MixColor(const ColorRGBA &A, const ColorRGBA &B, float t)
+	ColorRGBA MixColor(const ColorRGBA &A, const ColorRGBA &B, float t)
 	{
 		t = std::clamp(t, 0.0f, 1.0f);
 		return ColorRGBA(
@@ -1889,29 +1903,29 @@ namespace
 			mix(A.a, B.a, t));
 	}
 
-	static void GetCenteredSquareCrop(int CoverW, int CoverH, int &OutCropX, int &OutCropY, int &OutCropSize)
+	void GetCenteredSquareCrop(int CoverW, int CoverH, int &OutCropX, int &OutCropY, int &OutCropSize)
 	{
 		OutCropSize = std::min(CoverW, CoverH);
 		OutCropX = std::max(0, (CoverW - OutCropSize) / 2);
 		OutCropY = std::max(0, (CoverH - OutCropSize) / 2);
 	}
 
-	static bool IsSoftVisualizerRounding()
+	bool IsSoftVisualizerRounding()
 	{
 		return g_Config.m_BcMusicPlayerVisualizerRounding >= 100;
 	}
 
-	static bool IsCoverVisualizerColorMode()
+	bool IsCoverVisualizerColorMode()
 	{
 		return g_Config.m_BcMusicPlayerColorMode == 1;
 	}
 
-	static bool IsStaticVisualizerColorMode()
+	bool IsStaticVisualizerColorMode()
 	{
 		return g_Config.m_BcMusicPlayerColorMode == 0;
 	}
 
-	static SCoverTintResult ExtractCoverTints(const CImageInfo &Image, int BarCount)
+	SCoverTintResult ExtractCoverTints(const CImageInfo &Image, int BarCount)
 	{
 		SCoverTintResult Result;
 		BarCount = std::clamp(BarCount, 1, MUSIC_PLAYER_MAX_VISUALIZER_BARS);
@@ -2042,7 +2056,7 @@ namespace
 		return Result;
 	}
 
-	static void BuildVisualizerBarColors(
+	void BuildVisualizerBarColors(
 		bool UseCoverColor,
 		bool HasCoverBarTint,
 		bool HasCoverTint,
@@ -2094,7 +2108,7 @@ namespace
 		}
 	}
 
-	static ColorRGBA BuildVisualizerBarDrawColor(
+	ColorRGBA BuildVisualizerBarDrawColor(
 		bool UseCoverColor,
 		bool HasCoverBarTint,
 		bool HasCoverTint,
@@ -2126,7 +2140,7 @@ namespace
 		return BarColor;
 	}
 
-	static ColorRGBA AverageVisualizerBarColor(
+	ColorRGBA AverageVisualizerBarColor(
 		bool UseCoverColor,
 		bool HasCoverBarTint,
 		bool HasCoverTint,
@@ -2156,7 +2170,7 @@ namespace
 		return BarColor;
 	}
 
-	static ColorRGBA ResolveVisualizerBarColor(
+	ColorRGBA ResolveVisualizerBarColor(
 		bool UseCoverColor,
 		bool UseStaticColor,
 		bool HasCoverBarTint,
@@ -2197,12 +2211,12 @@ namespace
 		return ColorRGBA(1.0f, 1.0f, 1.0f, 0.80f * ContentAlpha);
 	}
 
-	static float RelativeLuminance(const ColorRGBA &Color)
+	float RelativeLuminance(const ColorRGBA &Color)
 	{
 		return Color.r * 0.2126f + Color.g * 0.7152f + Color.b * 0.0722f;
 	}
 
-	static float ColorSaturation(const ColorRGBA &Color)
+	float ColorSaturation(const ColorRGBA &Color)
 	{
 		const float MaxC = std::max(Color.r, std::max(Color.g, Color.b));
 		const float MinC = std::min(Color.r, std::min(Color.g, Color.b));
@@ -2212,7 +2226,7 @@ namespace
 	static SMusicPlayerPalette BuildPaletteFromAccent(ColorRGBA Accent);
 	static ColorRGBA DefaultPreviewAccentForColorMode(int ColorMode);
 
-	static ColorRGBA ClampColor(const ColorRGBA &Color)
+	ColorRGBA ClampColor(const ColorRGBA &Color)
 	{
 		return ColorRGBA(
 			std::clamp(Color.r, 0.0f, 1.0f),
@@ -2221,27 +2235,27 @@ namespace
 			std::clamp(Color.a, 0.0f, 1.0f));
 	}
 
-	static SMusicPlayerPalette DefaultMusicPlayerPalette()
+	SMusicPlayerPalette DefaultMusicPlayerPalette()
 	{
 		if(g_Config.m_BcMusicPlayerColorMode == 0)
 			return BuildPaletteFromAccent(color_cast<ColorRGBA>(ColorHSLA(g_Config.m_BcMusicPlayerStaticColor)));
 		return SMusicPlayerPalette();
 	}
 
-	static ColorRGBA DefaultMusicPlayerAccent()
+	ColorRGBA DefaultMusicPlayerAccent()
 	{
 		if(g_Config.m_BcMusicPlayerColorMode == 0)
 			return color_cast<ColorRGBA>(ColorHSLA(g_Config.m_BcMusicPlayerStaticColor));
 		return DefaultPreviewAccentForColorMode(g_Config.m_BcMusicPlayerColorMode);
 	}
 
-	static ColorRGBA DesaturateColor(const ColorRGBA &Color, float Amount)
+	ColorRGBA DesaturateColor(const ColorRGBA &Color, float Amount)
 	{
 		const float Gray = RelativeLuminance(Color);
 		return ClampColor(MixColor(Color, ColorRGBA(Gray, Gray, Gray, 1.0f), std::clamp(Amount, 0.0f, 1.0f)));
 	}
 
-	static ColorRGBA SetColorLuminance(ColorRGBA Color, float TargetLuma)
+	ColorRGBA SetColorLuminance(ColorRGBA Color, float TargetLuma)
 	{
 		Color.a = 1.0f;
 		TargetLuma = std::clamp(TargetLuma, 0.0f, 1.0f);
@@ -2259,7 +2273,7 @@ namespace
 		return ClampColor(MixColor(Color, ColorRGBA(0.0f, 0.0f, 0.0f, 1.0f), Blend));
 	}
 
-	static SMusicPlayerPalette BuildPaletteFromAnalysis(const SArtworkColorAnalysis &Analysis)
+	SMusicPlayerPalette BuildPaletteFromAnalysis(const SArtworkColorAnalysis &Analysis)
 	{
 		if(!Analysis.m_Valid)
 			return DefaultMusicPlayerPalette();
@@ -2288,7 +2302,7 @@ namespace
 		return Palette;
 	}
 
-	static SMusicPlayerPalette BuildPaletteFromAccent(ColorRGBA Accent)
+	SMusicPlayerPalette BuildPaletteFromAccent(ColorRGBA Accent)
 	{
 		SArtworkColorAnalysis Analysis;
 		Analysis.m_Base = ClampColor(Accent);
@@ -2299,14 +2313,14 @@ namespace
 		return BuildPaletteFromAnalysis(Analysis);
 	}
 
-	static ColorRGBA DefaultPreviewAccentForColorMode(int ColorMode)
+	ColorRGBA DefaultPreviewAccentForColorMode(int ColorMode)
 	{
 		if(ColorMode == 1)
 			return ColorRGBA(0.18f, 0.68f, 0.52f, 1.0f);
 		return ColorRGBA(0.34f, 0.53f, 0.79f, 1.0f);
 	}
 
-	static ColorRGBA SelectMusicPlayerAccent(const SArtworkColorAnalysis &Analysis)
+	ColorRGBA SelectMusicPlayerAccent(const SArtworkColorAnalysis &Analysis)
 	{
 		if(IsStaticVisualizerColorMode())
 			return color_cast<ColorRGBA>(ColorHSLA(g_Config.m_BcMusicPlayerStaticColor));
@@ -2315,7 +2329,7 @@ namespace
 		return Analysis.m_Base;
 	}
 
-	static SArtworkColorAnalysis AnalyzeArtworkBaseColor(const CImageInfo &Image)
+	SArtworkColorAnalysis AnalyzeArtworkBaseColor(const CImageInfo &Image)
 	{
 		struct SBin
 		{
@@ -2465,7 +2479,7 @@ namespace
 		return Analysis;
 	}
 
-	static CUIRect MakeMusicPlayerRect(float BaseX, float BaseY, float ExpandedW, float Width, float Height, float W, float H)
+	CUIRect MakeMusicPlayerRect(float BaseX, float BaseY, float ExpandedW, float Width, float Height, float W, float H)
 	{
 		CUIRect Rect;
 		Rect.w = W;
@@ -2475,7 +2489,7 @@ namespace
 		return Rect;
 	}
 
-	static SMusicPlayerMetrics ComputeMusicPlayerMetrics(const HudLayout::SModuleLayout &Layout, float Width, float Height, float SizeT, float PositionTextSlotWidth, float DisplayedTextSlotWidth, float TextScale)
+	SMusicPlayerMetrics ComputeMusicPlayerMetrics(const HudLayout::SModuleLayout &Layout, float Width, float Height, float SizeT, float PositionTextSlotWidth, float DisplayedTextSlotWidth, float TextScale)
 	{
 		SMusicPlayerMetrics Metrics;
 		Metrics.m_Scale = std::clamp(Layout.m_Scale / 100.0f, 0.25f, 3.0f);
@@ -2512,13 +2526,13 @@ namespace
 		return Metrics;
 	}
 
-	static bool IsPointInsideRect(const CUIRect &Rect, vec2 Pos, float Margin = 0.0f)
+	bool IsPointInsideRect(const CUIRect &Rect, vec2 Pos, float Margin = 0.0f)
 	{
 		return Pos.x >= Rect.x - Margin && Pos.x <= Rect.x + Rect.w + Margin &&
 		       Pos.y >= Rect.y - Margin && Pos.y <= Rect.y + Rect.h + Margin;
 	}
 
-	static bool RectsOverlap(const CUIRect &A, const CUIRect &B, float Padding = 0.0f)
+	bool RectsOverlap(const CUIRect &A, const CUIRect &B, float Padding = 0.0f)
 	{
 		return A.x - Padding < B.x + B.w &&
 		       A.x + A.w + Padding > B.x &&
@@ -2526,7 +2540,7 @@ namespace
 		       A.y + A.h + Padding > B.y;
 	}
 
-	static void SnapRectXToPixelGrid(float PixelWidth, float &X, float &W)
+	void SnapRectXToPixelGrid(float PixelWidth, float &X, float &W)
 	{
 		if(PixelWidth <= 0.0f || W <= 0.0f)
 			return;
@@ -2539,7 +2553,7 @@ namespace
 		W = SnappedRight - SnappedLeft;
 	}
 
-	static float RoundedArtInset(float LocalX, float W, float Radius)
+	float RoundedArtInset(float LocalX, float W, float Radius)
 	{
 		if(Radius <= 0.0f || W <= 0.0f)
 			return 0.0f;
@@ -2565,7 +2579,7 @@ namespace
 		float m_Bottom = 0.06f;
 	};
 
-	static SArtCropProfile MusicArtCropProfile(std::string_view ServiceId)
+	SArtCropProfile MusicArtCropProfile(std::string_view ServiceId)
 	{
 		SArtCropProfile Profile;
 		if(BestClientVisualizer::MediaSourceContainsI(ServiceId, "spotify"))
@@ -2578,7 +2592,7 @@ namespace
 		return Profile;
 	}
 
-	static void DrawRoundedTexture(IGraphics *pGraphics, IGraphics::CTextureHandle Texture, const CUIRect &Rect, float Rounding, int TextureWidth, int TextureHeight, const SArtCropProfile &CropProfile)
+	void DrawRoundedTexture(IGraphics *pGraphics, IGraphics::CTextureHandle Texture, const CUIRect &Rect, float Rounding, int TextureWidth, int TextureHeight, const SArtCropProfile &CropProfile)
 	{
 		if(pGraphics == nullptr || !Texture.IsValid() || Rect.w <= 0.0f || Rect.h <= 0.0f)
 			return;
@@ -2653,7 +2667,7 @@ namespace
 		pGraphics->TextureClear();
 	}
 
-	static void DrawRoundedFallbackArt(IGraphics *pGraphics, IGraphics::CTextureHandle LogoTexture, const CUIRect &Rect, const SMusicPlayerPalette &Palette, float HoverT, float Scale, float Rounding)
+	void DrawRoundedFallbackArt(IGraphics *pGraphics, IGraphics::CTextureHandle LogoTexture, const CUIRect &Rect, const SMusicPlayerPalette &Palette, float HoverT, float Scale, float Rounding)
 	{
 		if(pGraphics == nullptr || Rect.w <= 0.0f || Rect.h <= 0.0f)
 			return;
@@ -2694,17 +2708,15 @@ protected:
 		if(State() == IJob::STATE_ABORTED || m_vData.empty())
 			return;
 
-		m_Success = MediaDecoder::DecodeStaticImageCpu(m_pGraphics, m_vData.data(), m_vData.size(), m_aContextName, m_DecodedFrames, MUSIC_ART_MAX_DIMENSION);
-		if(!m_Success)
-		{
-			SMediaDecodeLimits Limits;
-			Limits.m_MaxDimension = MUSIC_ART_MAX_DIMENSION;
-			Limits.m_MaxFrames = MUSIC_ART_MAX_FRAMES;
-			Limits.m_MaxTotalBytes = 12ull * 1024ull * 1024ull;
-			Limits.m_MaxAnimationDurationMs = 10000;
-			Limits.m_DecodeAllFrames = true;
-			m_Success = MediaDecoder::DecodeImageWithFfmpegCpu(m_pGraphics, m_vData.data(), m_vData.size(), m_aContextName, m_DecodedFrames, Limits);
-		}
+		SMediaDecodeLimits Limits;
+		Limits.m_MaxDimension = MUSIC_ART_MAX_DIMENSION;
+		Limits.m_MaxFrames = MUSIC_ART_MAX_FRAMES;
+		Limits.m_MaxTotalBytes = 12ull * 1024ull * 1024ull;
+		Limits.m_MaxAnimationDurationMs = 10000;
+		Limits.m_pJob = this;
+		m_Success = MediaDecoder::DecodeStaticImageCpu(m_pGraphics, m_vData.data(), m_vData.size(), m_aContextName, m_DecodedFrames, Limits);
+		if(!m_Success && State() != IJob::STATE_ABORTED)
+			m_Success = MediaDecoder::DecodeAnimatedImageCpu(m_pGraphics, m_vData.data(), m_vData.size(), m_aContextName, m_DecodedFrames, Limits);
 
 		if(State() == IJob::STATE_ABORTED)
 		{
@@ -2744,7 +2756,7 @@ struct SVisualizerLevelInput
 	float m_TimeSeconds = 0.0f;
 };
 
-void AdvanceVisualizerLevels(std::array<float, MUSIC_PLAYER_MAX_VISUALIZER_BARS> &aLevels, const SVisualizerLevelInput &Input, float Delta)
+static void AdvanceVisualizerLevels(std::array<float, MUSIC_PLAYER_MAX_VISUALIZER_BARS> &aLevels, const SVisualizerLevelInput &Input, float Delta)
 {
 	const int RequestedBars = std::clamp(Input.m_RequestedBars, 2, MUSIC_PLAYER_MAX_VISUALIZER_BARS);
 	SNowPlayingSnapshot Snapshot;
@@ -2878,7 +2890,7 @@ public:
 			m_Thread.join();
 	}
 
-	void Reset()
+	void Reset() REQUIRES_STD_MUTEX_UNLOCKED(m_Mutex)
 	{
 		if(m_Shutdown.load(std::memory_order_relaxed))
 			return;
@@ -2889,7 +2901,7 @@ public:
 		m_Cv.notify_one();
 	}
 
-	void Submit(SVisualizerLevelInput Input)
+	void Submit(SVisualizerLevelInput Input) REQUIRES_STD_MUTEX_UNLOCKED(m_Mutex)
 	{
 		if(m_Shutdown.load(std::memory_order_relaxed))
 			return;
@@ -2994,7 +3006,7 @@ private:
 
 	mutable std::atomic<uint32_t> m_PublishSeq{0};
 	std::array<float, MUSIC_PLAYER_MAX_VISUALIZER_BARS> m_aPublished{};
-	std::chrono::steady_clock::time_point m_LastStep{};
+	std::chrono::steady_clock::time_point m_LastStep;
 };
 
 enum class EProviderCommand
@@ -3017,7 +3029,7 @@ public:
 		Stop();
 	}
 
-	void Stop()
+	void Stop() REQUIRES_STD_MUTEX_UNLOCKED(m_Mutex)
 	{
 		{
 			std::lock_guard<std::mutex> Lock(m_Mutex);
@@ -3030,7 +3042,7 @@ public:
 			m_Thread.join();
 	}
 
-	void SendCommand(EProviderCommand Cmd)
+	void SendCommand(EProviderCommand Cmd) REQUIRES_STD_MUTEX_UNLOCKED(m_Mutex)
 	{
 		{
 			std::lock_guard<std::mutex> Lock(m_Mutex);
@@ -3041,7 +3053,7 @@ public:
 		m_Cv.notify_all();
 	}
 
-	bool TryDequeueSnapshot(SNowPlayingSnapshot &Out)
+	bool TryDequeueSnapshot(SNowPlayingSnapshot &Out) REQUIRES_STD_MUTEX_UNLOCKED(m_SnapshotMutex)
 	{
 		std::lock_guard<std::mutex> Lock(m_SnapshotMutex);
 		if(!m_HasNewSnapshot)
@@ -3052,7 +3064,7 @@ public:
 	}
 
 private:
-	void ThreadMain()
+	void ThreadMain() REQUIRES_STD_MUTEX_UNLOCKED(m_SnapshotMutex)
 	{
 		std::unique_ptr<IMusicPlaybackProvider> pProvider;
 #if defined(CONF_PLATFORM_LINUX)
@@ -3489,7 +3501,7 @@ public:
 
 	void StartArtDecode(CMusicPlayer *pOwner, const unsigned char *pData, size_t DataSize, const char *pContextName)
 	{
-		if(pOwner == nullptr || pData == nullptr || DataSize == 0)
+		if(pOwner == nullptr || pData == nullptr || DataSize == 0 || DataSize > MUSIC_ART_MAX_BYTES)
 			return;
 
 		if(m_pArtDecodeJob)
@@ -3643,7 +3655,7 @@ public:
 		m_ArtworkRetryTick = 0;
 
 		std::string Url;
-		json_value *pRoot = pRequest->ResultJson();
+		json_value *pRoot = BestClient::ParseHttpJsonBody(*pRequest, 8 * 1024 * 1024);
 		if(pRoot != nullptr)
 		{
 			const json_value *pResults = json_object_get(pRoot, "results");
@@ -3696,6 +3708,7 @@ public:
 		str_format(aUrl, sizeof(aUrl), "https://itunes.apple.com/search?term=%s+%s&entity=song&limit=1", aEscapedArtist, aEscapedTitle);
 
 		m_pArtworkLookupRequest = HttpGet(aUrl);
+		m_pArtworkLookupRequest->MaxResponseSize(1024 * 1024);
 		m_pArtworkLookupRequest->Timeout(CTimeout{3000, 6000, 500, 2});
 		m_pArtworkLookupRequest->LogProgress(HTTPLOG::FAILURE);
 		m_pArtworkLookupRequest->FailOnErrorStatus(false);
@@ -3763,14 +3776,10 @@ public:
 
 		if(IsUrlScheme(m_Snapshot.m_Art.m_Url, "file://"))
 		{
-			void *pFileData = nullptr;
-			unsigned FileSize = 0;
+			std::vector<uint8_t> vData;
 			const std::string Path = FileUrlToPath(m_Snapshot.m_Art.m_Url);
-			if(pOwner->Storage()->ReadFile(Path.c_str(), IStorage::TYPE_ABSOLUTE, &pFileData, &FileSize))
-			{
-				StartArtDecode(pOwner, static_cast<unsigned char *>(pFileData), FileSize, Path.c_str());
-				free(pFileData);
-			}
+			if(MediaDecoder::ReadImageFile(*pOwner->Storage(), Path.c_str(), IStorage::TYPE_ABSOLUTE, MUSIC_ART_MAX_BYTES, vData))
+				StartArtDecode(pOwner, vData.data(), vData.size(), Path.c_str());
 			return;
 		}
 
@@ -3779,7 +3788,7 @@ public:
 
 		m_pArtRequest = HttpGet(m_Snapshot.m_Art.m_Url.c_str());
 		m_pArtRequest->Timeout(CTimeout{2000, 8000, 500, 5});
-		m_pArtRequest->MaxResponseSize(8 * 1024 * 1024);
+		m_pArtRequest->MaxResponseSize(MUSIC_ART_MAX_BYTES);
 		pOwner->Http()->Run(m_pArtRequest);
 	}
 
@@ -3880,10 +3889,10 @@ public:
 		const bool StateChanged = Snapshot.m_PlaybackState != m_PlaybackAnchorState;
 		const int64_t PredictedPosition = DisplayPositionMs();
 		const int64_t Drift = SnapshotPosition - PredictedPosition;
-		const bool SnapshotSeekedBackwards =
+		const bool SnapshotMovedBackwards =
 			m_LastRawSnapshotPositionMs >= 0 &&
 			SnapshotPosition + 500 < m_LastRawSnapshotPositionMs;
-		const bool StaleRewind = Drift < -1500 && !SnapshotSeekedBackwards;
+		const bool StaleRewind = Drift < -1500 && !SnapshotMovedBackwards;
 		const bool NeedsHardResync =
 			TrackIdentityChanged ||
 			m_PlaybackAnchorTick == 0 ||
@@ -3995,7 +4004,7 @@ public:
 		const float Height = HudLayout::CANVAS_HEIGHT;
 		const float Width = Height * pOwner->Graphics()->ScreenAspect();
 		const auto Layout = HudLayout::Get(HudLayout::MODULE_MUSIC_PLAYER, Width, Height);
-		const SGameTimerDisplay GameTimer = BuildGameTimerDisplay(pOwner->GameClient()->m_Snap.m_pGameInfoObj, pOwner->Client()->GameTick(g_Config.m_ClDummy), pOwner->Client()->GameTickSpeed(), false);
+		const SGameTimerDisplay GameTimer = BuildGameTimerDisplay(pOwner->GameClient(), false);
 		const float TextScale = MusicPlayerTextScale();
 		const float CompactScale = std::clamp(Layout.m_Scale / 100.0f, 0.25f, 3.0f);
 		const float CompactWidthScale = Width / std::max(HudLayout::CANVAS_WIDTH, 0.001f);
@@ -4204,7 +4213,7 @@ vec2 CMusicPlayer::GetHudPushOffsetForRect(const CUIRect &Rect, float CanvasWidt
 	if(CandidateCount == 0)
 		return vec2(0.0f, 0.0f);
 
-	const SPushCandidate *pBest = &aCandidates[0];
+	const SPushCandidate *pBest = aCandidates.data();
 	for(int i = 1; i < CandidateCount; ++i)
 	{
 		const SPushCandidate &Candidate = aCandidates[i];
@@ -4235,7 +4244,7 @@ CUIRect CMusicPlayer::GetHudEditorRect(bool ForcePreview) const
 	const float LayoutScale = std::clamp(Layout.m_Scale / 100.0f, 0.25f, 3.0f);
 	const float LayoutWidthScale = Width / std::max(HudLayout::CANVAS_WIDTH, 0.001f);
 	const float MiniTitleFont = 6.0f * LayoutScale * TextScale;
-	const SGameTimerDisplay GameTimer = BuildGameTimerDisplay(GameClient()->m_Snap.m_pGameInfoObj, Client()->GameTick(g_Config.m_ClDummy), Client()->GameTickSpeed(), true);
+	const SGameTimerDisplay GameTimer = BuildGameTimerDisplay(GameClient(), true);
 	SNowPlayingSnapshot PreviewSnapshot;
 	PreviewSnapshot.m_Title = "Blinding Lights";
 	const bool LyricsEnabled = g_Config.m_BcMusicPlayerShowLyrics != 0;
@@ -4363,13 +4372,10 @@ void CMusicPlayer::OnUpdate()
 
 void CMusicPlayer::OnRender()
 {
-	if(GameClient()->m_Training.Active()) // bestclient
-		return; // bestclient
-	if(Client()->State() != IClient::STATE_ONLINE && Client()->State() != IClient::STATE_DEMOPLAYBACK)
-		return;
 	if(!m_pImpl)
 		return;
-	if(GameClient()->m_Menus.IsActive() && !GameClient()->m_Menus.IsIngameGamePage())
+	m_pImpl->m_HudReservation.m_ShowsGameTimer = false;
+	if(Client()->State() != IClient::STATE_ONLINE && Client()->State() != IClient::STATE_DEMOPLAYBACK)
 		return;
 
 	RenderMusicPlayer(false);
@@ -4407,7 +4413,7 @@ void CMusicPlayer::RenderMusicPlayer(bool ForcePreview)
 	Graphics()->MapScreenToSize(Width, Height);
 	const auto Layout = HudLayout::Get(HudLayout::MODULE_MUSIC_PLAYER, Width, Height);
 	const float ModuleAlpha = HudLayout::AlphaFactor(HudLayout::MODULE_MUSIC_PLAYER);
-	const SGameTimerDisplay GameTimer = BuildGameTimerDisplay(GameClient()->m_Snap.m_pGameInfoObj, Client()->GameTick(g_Config.m_ClDummy), Client()->GameTickSpeed(), ForcePreview);
+	const SGameTimerDisplay GameTimer = BuildGameTimerDisplay(GameClient(), ForcePreview);
 	const float TextScale = MusicPlayerTextScale();
 	const float LayoutScale = std::clamp(Layout.m_Scale / 100.0f, 0.25f, 3.0f);
 	const float LayoutWidthScale = Width / std::max(HudLayout::CANVAS_WIDTH, 0.001f);
@@ -4707,6 +4713,8 @@ void CMusicPlayer::RenderMusicPlayer(bool ForcePreview)
 		const float TabW = ForcePreview ? std::min(View.w * 0.45f, LyricsBelowTimerFont(Scale, TextScale) * 6.5f) : std::max(LyricsTimerTabW, 1.0f);
 		BelowTimerHud = MakeLyricsTimerTabRect(LyricsTimerCenterX - TabW * 0.5f, View.y + View.h, TabW, LyricsTimerFooterH);
 	}
+	if(!ForcePreview)
+		m_pImpl->m_HudReservation.m_ShowsGameTimer = ShowGameTimer || ShowBelowGameTimer;
 
 	Ui()->MapScreen();
 	const float UiTitleFont = TitleFont * UiFontScale;

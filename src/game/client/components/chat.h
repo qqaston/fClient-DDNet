@@ -21,7 +21,8 @@
 #include <game/client/ui_rect.h> // bestclient
 
 #include <algorithm> // bestclient
-
+#include <memory>
+#include <optional> // bestclient
 #include <vector>
 
 class CTranslateResponse
@@ -175,6 +176,7 @@ class CChat : public CComponent
 	struct CHistoryEntry
 	{
 		int m_Team;
+		bool m_LocalPractice; // bestclient
 		char m_aText[1];
 	};
 	CHistoryEntry *m_pHistoryEntry;

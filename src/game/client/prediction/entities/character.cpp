@@ -5,11 +5,14 @@
 #include "laser.h"
 #include "projectile.h"
 
+#include <base/math.h> // bestclient
+
 #include <engine/shared/config.h>
 
 #include <generated/client_data.h>
 
 #include <game/client/components/bestclient/ego_tiles_prediction.h> // bestclient
+#include <game/client/components/bestclient/fast_practice.h> // bestclient
 #include <game/collision.h>
 #include <game/mapitems.h>
 
@@ -54,7 +57,7 @@ void CCharacter::HandleJetpack()
 	if(m_NumInputs < 2)
 		return;
 
-	if(m_Core.m_ActiveWeapon < 0)
+	if(!in_range(m_Core.m_ActiveWeapon, NUM_WEAPONS - 1)) // bestclient
 		return;
 
 	vec2 Direction = normalize(vec2(m_LatestInput.m_TargetX, m_LatestInput.m_TargetY));
@@ -194,7 +197,7 @@ void CCharacter::HandleNinja()
 void CCharacter::DoWeaponSwitch()
 {
 	// make sure we can switch
-	if(m_ReloadTimer != 0 || m_QueuedWeapon == -1)
+	if(m_ReloadTimer != 0 || !in_range(m_QueuedWeapon, NUM_WEAPONS - 1)) // bestclient
 		return;
 	if(m_Core.m_aWeapons[WEAPON_NINJA].m_Got || !m_Core.m_aWeapons[m_QueuedWeapon].m_Got)
 		return;
@@ -209,8 +212,10 @@ void CCharacter::HandleWeaponSwitch()
 		return;
 
 	int WantedWeapon = m_Core.m_ActiveWeapon;
-	if(m_QueuedWeapon != -1)
+	if(in_range(m_QueuedWeapon, NUM_WEAPONS - 1)) // bestclient
 		WantedWeapon = m_QueuedWeapon;
+	else if(!in_range(WantedWeapon, NUM_WEAPONS - 1)) // bestclient
+		WantedWeapon = -1; // bestclient
 
 	bool Anything = false;
 	for(int i = 0; i < NUM_WEAPONS - 1; ++i)
@@ -244,7 +249,7 @@ void CCharacter::HandleWeaponSwitch()
 
 	// Direct Weapon selection
 	if(m_LatestInput.m_WantedWeapon)
-		WantedWeapon = m_Input.m_WantedWeapon - 1;
+		WantedWeapon = m_Input.m_WantedWeapon > 0 ? m_Input.m_WantedWeapon - 1 : -1; // bestclient
 
 	// check for insane values
 	if(WantedWeapon >= 0 && WantedWeapon < NUM_WEAPONS && WantedWeapon != m_Core.m_ActiveWeapon && m_Core.m_aWeapons[WantedWeapon].m_Got)
@@ -284,7 +289,8 @@ void CCharacter::FireWeapon()
 	if(CountInput(m_LatestPrevInput.m_Fire, m_LatestInput.m_Fire).m_Presses)
 		WillFire = true;
 
-	if(FullAuto && (m_LatestInput.m_Fire & 1) && m_Core.m_ActiveWeapon >= 0 && m_Core.m_aWeapons[m_Core.m_ActiveWeapon].m_Ammo)
+	const bool HasActiveWeapon = in_range(m_Core.m_ActiveWeapon, NUM_WEAPONS - 1); // bestclient
+	if(FullAuto && (m_LatestInput.m_Fire & 1) && HasActiveWeapon && m_Core.m_aWeapons[m_Core.m_ActiveWeapon].m_Ammo) // bestclient
 		WillFire = true;
 
 	if(!WillFire)
@@ -302,7 +308,7 @@ void CCharacter::FireWeapon()
 	}
 
 	// check for ammo
-	if(m_Core.m_ActiveWeapon < 0 || !m_Core.m_aWeapons[m_Core.m_ActiveWeapon].m_Ammo || m_FreezeTime)
+	if(!HasActiveWeapon || !m_Core.m_aWeapons[m_Core.m_ActiveWeapon].m_Ammo) // bestclient
 	{
 		return;
 	}
@@ -678,6 +684,10 @@ void CCharacter::TickDeferred()
 
 bool CCharacter::TakeDamage(vec2 Force, int Dmg, int From, int Weapon)
 {
+	// bestclient
+	if(Dmg && GameWorld()->m_pFastPractice)
+		m_PracticePainEnd = GameWorld()->GameTick() + GameWorld()->GameTickSpeed() / 2;
+	// bestclient
 	vec2 Temp = m_Core.m_Vel + Force;
 	m_Core.m_Vel = ClampVel(m_MoveRestrictions, Temp);
 	return true;
@@ -1089,75 +1099,8 @@ void CCharacter::HandleTiles(int Index)
 	}
 
 	// bestclient
-	if(!GameWorld()->m_WorldConfig.m_PredictTeleports)
-		return;
-
-	if(m_Core.m_Super || m_Core.m_Invincible)
-		return;
-
-	if(MapIndex != Collision()->GetMapIndex(m_Pos))
-		return;
-
-	const auto TeleportTo = [&](const vec2 &TelePos, bool ResetVelocity, bool ReleaseHooked) {
-		m_Core.m_Pos = TelePos;
-		if(ResetVelocity)
-			m_Core.m_Vel = vec2(0.0f, 0.0f);
-		if(!g_Config.m_SvTeleportHoldHook)
-		{
-			ResetHook();
-			if(ReleaseHooked)
-				GameWorld()->ReleaseHooked(GetCid());
-		}
-		m_Pos = m_Core.m_Pos;
-		m_PrevPos = m_Core.m_Pos;
-		m_PrevPrevPos = m_Core.m_Pos;
-	};
-
-	const int Teleport = Collision()->IsTeleport(MapIndex);
-	if(!g_Config.m_SvOldTeleportHook && !g_Config.m_SvOldTeleportWeapons && Teleport > 0 && !Collision()->TeleOuts(Teleport - 1).empty())
-	{
-		const auto &vTeleOuts = Collision()->TeleOuts(Teleport - 1);
-		const int TeleOut = GameWorld()->m_Core.RandomOr0((int)vTeleOuts.size());
-		TeleportTo(vTeleOuts[TeleOut], false, false);
-		return;
-	}
-
-	const int EvilTeleport = Collision()->IsEvilTeleport(MapIndex);
-	if(EvilTeleport > 0 && !Collision()->TeleOuts(EvilTeleport - 1).empty())
-	{
-		const auto &vTeleOuts = Collision()->TeleOuts(EvilTeleport - 1);
-		const int TeleOut = GameWorld()->m_Core.RandomOr0((int)vTeleOuts.size());
-		TeleportTo(vTeleOuts[TeleOut], !g_Config.m_SvOldTeleportHook && !g_Config.m_SvOldTeleportWeapons, !g_Config.m_SvOldTeleportHook && !g_Config.m_SvOldTeleportWeapons);
-		return;
-	}
-
-	if(Collision()->IsCheckEvilTeleport(MapIndex))
-	{
-		for(int k = m_TeleCheckpoint - 1; k >= 0; k--)
-		{
-			if(Collision()->TeleCheckOuts(k).empty())
-				continue;
-			const auto &vTeleCheckOuts = Collision()->TeleCheckOuts(k);
-			const int TeleOut = GameWorld()->m_Core.RandomOr0((int)vTeleCheckOuts.size());
-			TeleportTo(vTeleCheckOuts[TeleOut], true, true);
-			return;
-		}
-		return;
-	}
-
-	if(Collision()->IsCheckTeleport(MapIndex))
-	{
-		for(int k = m_TeleCheckpoint - 1; k >= 0; k--)
-		{
-			if(Collision()->TeleCheckOuts(k).empty())
-				continue;
-			const auto &vTeleCheckOuts = Collision()->TeleCheckOuts(k);
-			const int TeleOut = GameWorld()->m_Core.RandomOr0((int)vTeleCheckOuts.size());
-			TeleportTo(vTeleCheckOuts[TeleOut], false, false);
-			return;
-		}
-		return;
-	}
+	if(GameWorld()->m_pFastPractice)
+		GameWorld()->m_pFastPractice->HandleTeleport(this, MapIndex);
 	// bestclient
 }
 
@@ -1275,6 +1218,10 @@ void CCharacter::DDRacePostCoreTick()
 	}
 
 	int CurrentIndex = Collision()->GetMapIndex(m_Pos);
+	// bestclient
+	if(GameWorld()->m_pFastPractice && GameWorld()->m_pFastPractice->HandleDeath(this))
+		return;
+	// bestclient
 	HandleSkippableTiles(CurrentIndex);
 
 	// bestclient
@@ -1293,6 +1240,16 @@ void CCharacter::DDRacePostCoreTick()
 	{
 		HandleTiles(CurrentIndex);
 	}
+	// bestclient
+	if(m_TeleGunTeleport)
+	{
+		m_Core.m_Pos = m_TeleGunPos;
+		if(!m_IsBlueTeleGunTeleport)
+			ResetVelocity();
+		GameWorld()->CreatePredictedSound(m_TeleGunPos, SOUND_WEAPON_SPAWN, GetCid());
+		m_TeleGunTeleport = false;
+	}
+	// bestclient
 }
 
 bool CCharacter::Freeze(int Seconds)
@@ -1320,8 +1277,20 @@ bool CCharacter::Unfreeze()
 {
 	if(m_FreezeTime > 0)
 	{
-		if(m_Core.m_ActiveWeapon >= 0 && !m_Core.m_aWeapons[m_Core.m_ActiveWeapon].m_Got)
-			m_Core.m_ActiveWeapon = WEAPON_GUN;
+		// bestclient
+		const int ActiveWeapon = m_Core.m_ActiveWeapon;
+		if(ActiveWeapon != -1 && (!in_range(ActiveWeapon, NUM_WEAPONS - 1) || !m_Core.m_aWeapons[ActiveWeapon].m_Got))
+		{
+			m_Core.m_ActiveWeapon = -1;
+			for(int Weapon = WEAPON_HAMMER; Weapon < NUM_WEAPONS; ++Weapon)
+			{
+				if(!m_Core.m_aWeapons[Weapon].m_Got)
+					continue;
+				m_Core.m_ActiveWeapon = Weapon;
+				break;
+			}
+		}
+		// bestclient
 		m_FreezeTime = 0;
 		m_Core.m_FreezeStart = 0;
 		m_Core.m_FreezeEnd = m_Core.m_DeepFrozen ? -1 : 0;
@@ -1334,6 +1303,9 @@ bool CCharacter::Unfreeze()
 
 void CCharacter::GiveWeapon(int Weapon, bool Remove)
 {
+	if(!in_range(Weapon, NUM_WEAPONS - 1)) // bestclient
+		return; // bestclient
+
 	if(Weapon == WEAPON_NINJA)
 	{
 		if(Remove)
@@ -1561,7 +1533,7 @@ void CCharacter::Read(CNetObj_Character *pChar, CNetObj_DDNetCharacter *pExtende
 		// ddnetcharacter is not available, try to get some info from the tunings and the character netobject instead.
 
 		// remove weapons that are unavailable. if the current weapon is ninja just set ammo to zero in case the player is frozen
-		if(m_Core.m_ActiveWeapon >= 0 && pChar->m_Weapon != m_Core.m_ActiveWeapon)
+		if(in_range(m_Core.m_ActiveWeapon, NUM_WEAPONS - 1) && pChar->m_Weapon != m_Core.m_ActiveWeapon) // bestclient
 		{
 			if(pChar->m_Weapon == WEAPON_NINJA)
 			{
@@ -1580,7 +1552,7 @@ void CCharacter::Read(CNetObj_Character *pChar, CNetObj_DDNetCharacter *pExtende
 			}
 		}
 		// add weapon
-		if(pChar->m_Weapon >= 0 && pChar->m_Weapon != WEAPON_NINJA)
+		if(in_range(pChar->m_Weapon, NUM_WEAPONS - 1) && pChar->m_Weapon != WEAPON_NINJA) // bestclient
 		{
 			m_Core.m_aWeapons[pChar->m_Weapon].m_Got = true;
 		}
@@ -1657,13 +1629,13 @@ void CCharacter::Read(CNetObj_Character *pChar, CNetObj_DDNetCharacter *pExtende
 	// set the current weapon
 	if(pChar->m_Weapon != WEAPON_NINJA)
 	{
-		if(pChar->m_Weapon >= 0)
+		if(in_range(pChar->m_Weapon, NUM_WEAPONS - 1)) // bestclient
 			m_Core.m_aWeapons[pChar->m_Weapon].m_Ammo = (GameWorld()->m_WorldConfig.m_InfiniteAmmo || pChar->m_Weapon == WEAPON_HAMMER) ? -1 : pChar->m_AmmoCount;
 
 		if(pChar->m_Weapon != m_Core.m_ActiveWeapon)
 			SetActiveWeapon(pChar->m_Weapon);
 	}
-	else if(m_Core.m_ActiveWeapon < 0)
+	else if(!in_range(m_Core.m_ActiveWeapon, NUM_WEAPONS - 1)) // bestclient
 	{
 		SetActiveWeapon(pChar->m_Weapon);
 	}
@@ -1690,7 +1662,7 @@ void CCharacter::Read(CNetObj_Character *pChar, CNetObj_DDNetCharacter *pExtende
 
 	// in most cases the reload timer can be determined from the last attack tick
 	// (this is only needed for autofire weapons to prevent the predicted reload timer from desyncing)
-	if(IsLocal && m_Core.m_ActiveWeapon != -1 && m_Core.m_ActiveWeapon != WEAPON_HAMMER && !m_Core.m_aWeapons[WEAPON_NINJA].m_Got)
+	if(IsLocal && in_range(m_Core.m_ActiveWeapon, NUM_WEAPONS - 1) && m_Core.m_ActiveWeapon != WEAPON_HAMMER && !m_Core.m_aWeapons[WEAPON_NINJA].m_Got) // bestclient
 	{
 		if(std::max(m_LastTuneZoneTick, m_LastWeaponSwitchTick) + GameWorld()->GameTickSpeed() < GameWorld()->GameTick())
 		{

@@ -335,7 +335,7 @@ void CTClient::SpecId(int ClientId)
 	if(Client()->State() != IClient::STATE_ONLINE && Client()->State() != IClient::STATE_DEMOPLAYBACK)
 		return;
 
-	if(Client()->State() == IClient::STATE_DEMOPLAYBACK || GameClient()->m_Snap.m_SpecInfo.m_Active)
+	if(Client()->State() == IClient::STATE_DEMOPLAYBACK || GameClient()->ViewSpecInfo().m_Active) // bestclient
 	{
 		GameClient()->m_Spectator.Spectate(ClientId);
 		return;
@@ -540,8 +540,13 @@ void CTClient::DoFinishCheck()
 		Client()->SendMsg(Conn, &Packer, MSGFLAG_VITAL);
 		GameClient()->m_aCheckInfo[Conn] = Client()->GameTickSpeed(); // 1 second
 	};
-	int Dummy = g_Config.m_ClDummy;
-	const auto &Player = GameClient()->m_aClients[GameClient()->m_aLocalIds[Dummy]];
+	// bestclient
+	const int Dummy = g_Config.m_ClDummy;
+	const int LocalId = GameClient()->m_aLocalIds[Dummy];
+	if(!in_range(LocalId, MAX_CLIENTS - 1))
+		return;
+	const auto &Player = GameClient()->m_aClients[LocalId];
+	// bestclient
 	if(!Player.m_Active)
 		return;
 	const char *NewName = g_Config.m_TcFinishName;

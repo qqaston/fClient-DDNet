@@ -1,6 +1,9 @@
 /* Copyright © 2026 BestProject Team */
 #include "server_map_preview.h"
 
+#include "cache_path.h"
+#include "http_json.h"
+
 #include <base/color.h>
 #include <base/io.h>
 #include <base/math.h>
@@ -18,9 +21,9 @@
 #include <game/client/components/envelope_state.h>
 #include <game/client/components/mapimages.h>
 #include <game/client/gameclient.h>
-#include <game/map/map_renderer.h>
 #include <game/layers.h>
 #include <game/localization.h>
+#include <game/map/map_renderer.h>
 #include <game/mapitems.h>
 
 #include <algorithm>
@@ -33,270 +36,234 @@
 
 namespace
 {
-constexpr float ZOOM_MIN = 0.08f;
-constexpr float ZOOM_MAX = 2.0f;
-constexpr float ZOOM_STEP = 1.15f;
-constexpr float CORNER_RADIUS = 12.0f;
-constexpr float EXPAND_SECONDS = 0.35f;
-constexpr float HEIGHT_MIN = 72.0f;
-constexpr float HEIGHT_MAX = 420.0f;
-constexpr float RESIZE_GRIP = 16.0f;
-constexpr int MAX_CACHED_MAPS = 4;
-constexpr int64_t MAX_MAP_BYTES = 64ll * 1024 * 1024;
-constexpr int64_t MAX_MAPINFO_BYTES = 8ll * 1024 * 1024;
-constexpr int MAX_MAPINFO_ENTRIES = 50000;
-const char *const MAPINFO_URL = "https://ddnet.org/releases/maps.json";
-const char *const MAPINFO_CACHE_PATH = "ddnet-maps.json";
-const char *const VOTE_THUMBNAIL_PREFIX = "https://ddnet.org/ranks/maps/";
+	constexpr float ZOOM_MIN = 0.08f;
+	constexpr float ZOOM_MAX = 2.0f;
+	constexpr float ZOOM_STEP = 1.15f;
+	constexpr float CORNER_RADIUS = 12.0f;
+	constexpr float EXPAND_SECONDS = 0.35f;
+	constexpr float HEIGHT_MIN = 72.0f;
+	constexpr float HEIGHT_MAX = 420.0f;
+	constexpr float RESIZE_GRIP = 16.0f;
+	constexpr int MAX_CACHED_MAPS = 4;
+	constexpr int64_t MAX_MAP_BYTES = 64ll * 1024 * 1024;
+	constexpr int64_t MAX_MAPINFO_BYTES = 8ll * 1024 * 1024;
+	constexpr int MAX_MAPINFO_ENTRIES = 50000;
+	const char *const MAPINFO_URL = "https://ddnet.org/releases/maps.json";
+	const char *const MAPINFO_CACHE_PATH = "ddnet-maps.json";
+	const char *const VOTE_THUMBNAIL_PREFIX = "https://ddnet.org/ranks/maps/";
 
-std::string VoteThumbnailSlug(const json_value &Thumbnail)
-{
-	if(Thumbnail.type != json_string || Thumbnail.u.string.ptr == nullptr)
-		return {};
-	const std::string_view Url(Thumbnail.u.string.ptr, Thumbnail.u.string.length);
-	if(!Url.starts_with(VOTE_THUMBNAIL_PREFIX) || !Url.ends_with(".png"))
-		return {};
-	const size_t PrefixLength = str_length(VOTE_THUMBNAIL_PREFIX);
-	if(Url.size() <= PrefixLength + 4)
-		return {};
-	std::string Slug(Url.substr(PrefixLength, Url.size() - PrefixLength - 4));
-	if(Slug.size() > 63 || !str_utf8_check(Slug.c_str()))
-		return {};
-	for(const unsigned char C : Slug)
+	std::string VoteThumbnailSlug(const json_value &Thumbnail)
 	{
-		if(!((C >= 'a' && C <= 'z') || (C >= 'A' && C <= 'Z') || (C >= '0' && C <= '9') || C == '_' || C == '-' || C >= 128))
+		if(Thumbnail.type != json_string || Thumbnail.u.string.ptr == nullptr)
 			return {};
-	}
-	return Slug;
-}
-
-class CPreviewViewport
-{
-	IGraphics *m_pGraphics;
-	bool m_Pushed = false;
-
-public:
-	explicit CPreviewViewport(IGraphics *pGraphics) :
-		m_pGraphics(pGraphics) {}
-
-	~CPreviewViewport()
-	{
-		if(m_Pushed)
-			m_pGraphics->PopPreviewViewport();
-	}
-
-	void Push(int X, int Y, int W, int H)
-	{
-		m_pGraphics->PushPreviewViewport(X, Y, W, H);
-		m_Pushed = true;
-	}
-};
-
-void DrawOutsideRoundedCorners(IGraphics *pGraphics, float x, float y, float w, float h, float r, ColorRGBA Color)
-{
-	if(r <= 0.0f || w < r * 2.0f || h < r * 2.0f)
-		return;
-
-	const int NumSegments = 8;
-	IGraphics::CFreeformItem aItems[NumSegments * 4];
-	int Num = 0;
-	const float Step = pi / 2.0f / NumSegments;
-	for(int i = 0; i < NumSegments; i++)
-	{
-		const float A0 = i * Step;
-		const float A1 = (i + 1) * Step;
-		const float C0 = std::cos(A0);
-		const float S0 = std::sin(A0);
-		const float C1 = std::cos(A1);
-		const float S1 = std::sin(A1);
-		const float Ax0 = x + (1.0f - C0) * r;
-		const float Ay0 = y + (1.0f - S0) * r;
-		const float Ax1 = x + (1.0f - C1) * r;
-		const float Ay1 = y + (1.0f - S1) * r;
-		aItems[Num++] = IGraphics::CFreeformItem(x, y, Ax0, Ay0, Ax1, Ay1, Ax1, Ay1);
-		aItems[Num++] = IGraphics::CFreeformItem(x + w, y, x + w - (Ax0 - x), Ay0, x + w - (Ax1 - x), Ay1, x + w - (Ax1 - x), Ay1);
-		aItems[Num++] = IGraphics::CFreeformItem(x, y + h, Ax0, y + h - (Ay0 - y), Ax1, y + h - (Ay1 - y), Ax1, y + h - (Ay1 - y));
-		aItems[Num++] = IGraphics::CFreeformItem(x + w, y + h, x + w - (Ax0 - x), y + h - (Ay0 - y), x + w - (Ax1 - x), y + h - (Ay1 - y), x + w - (Ax1 - x), y + h - (Ay1 - y));
-	}
-
-	pGraphics->TextureClear();
-	pGraphics->QuadsBegin();
-	pGraphics->SetColor(Color);
-	pGraphics->QuadsDrawFreeform(aItems, Num);
-	pGraphics->QuadsEnd();
-}
-
-float ZoomForView(float Aspect, float WorldH)
-{
-	const float Amount = 1150.0f * 1000.0f;
-	const float WMax = 1500.0f;
-	const float HMax = 1050.0f;
-	const float SafeAspect = std::max(Aspect, 0.001f);
-	const float Div = std::sqrt(Amount) / std::sqrt(SafeAspect);
-	float PreW = Div * SafeAspect;
-	float PreH = Div;
-	if(PreW > WMax)
-	{
-		PreW = WMax;
-		PreH = PreW / SafeAspect;
-	}
-	if(PreH > HMax)
-	{
-		PreH = HMax;
-		PreW = PreH * SafeAspect;
-	}
-	if(PreH <= 0.0f)
-		return 1.0f;
-	return std::max(WorldH / PreH, 0.05f);
-}
-
-void DrawGripStroke(IGraphics::CFreeformItem *pItem, float X0, float Y0, float X1, float Y1, float Thick)
-{
-	const float Dx = X1 - X0;
-	const float Dy = Y1 - Y0;
-	const float Len = std::sqrt(Dx * Dx + Dy * Dy);
-	const float Nx = -Dy / Len * Thick * 0.5f;
-	const float Ny = Dx / Len * Thick * 0.5f;
-	*pItem = IGraphics::CFreeformItem(X0 + Nx, Y0 + Ny, X1 + Nx, Y1 + Ny, X0 - Nx, Y0 - Ny, X1 - Nx, Y1 - Ny);
-}
-
-void DrawResizeGrip(IGraphics *pGraphics, float Right, float Bottom)
-{
-	IGraphics::CFreeformItem aItems[3];
-	const float Pad = 2.5f;
-	const float Step = 3.8f;
-	for(int i = 0; i < 3; i++)
-	{
-		const float Dist = Pad + (i + 1) * Step;
-		DrawGripStroke(&aItems[i], Right - Dist, Bottom - Pad, Right - Pad, Bottom - Dist, 1.45f);
-	}
-	pGraphics->TextureClear();
-	pGraphics->QuadsBegin();
-	pGraphics->SetColor(0.22f, 0.22f, 0.24f, 0.95f);
-	pGraphics->QuadsDrawFreeform(aItems, 3);
-	pGraphics->QuadsEnd();
-}
-
-ColorRGBA CategoryColor(const char *pCategory)
-{
-	if(str_comp_nocase(pCategory, "Novice") == 0)
-		return ColorRGBA(0.35f, 0.95f, 0.45f, 1.0f);
-	if(str_comp_nocase(pCategory, "Moderate") == 0)
-		return ColorRGBA(0.95f, 0.85f, 0.25f, 1.0f);
-	if(str_comp_nocase(pCategory, "Brutal") == 0)
-		return ColorRGBA(1.0f, 0.55f, 0.15f, 1.0f);
-	if(str_comp_nocase(pCategory, "Insane") == 0)
-		return ColorRGBA(1.0f, 0.25f, 0.35f, 1.0f);
-	if(str_comp_nocase(pCategory, "Dummy") == 0)
-		return ColorRGBA(0.35f, 0.75f, 1.0f, 1.0f);
-	if(str_comp_nocase(pCategory, "Solo") == 0)
-		return ColorRGBA(0.85f, 0.45f, 1.0f, 1.0f);
-	if(str_comp_nocase(pCategory, "DDmax") == 0)
-		return ColorRGBA(0.25f, 0.9f, 0.85f, 1.0f);
-	if(str_comp_nocase(pCategory, "Oldschool") == 0)
-		return ColorRGBA(0.75f, 0.75f, 0.75f, 1.0f);
-	if(str_comp_nocase(pCategory, "Race") == 0)
-		return ColorRGBA(0.45f, 0.9f, 0.55f, 1.0f);
-	if(str_comp_nocase(pCategory, "Block") == 0)
-		return ColorRGBA(1.0f, 0.4f, 0.4f, 1.0f);
-	if(str_comp_nocase(pCategory, "Fun") == 0)
-		return ColorRGBA(0.95f, 0.55f, 0.95f, 1.0f);
-	return ColorRGBA(1.0f, 1.0f, 1.0f, 1.0f);
-}
-
-float DoZoomHandle(CUi *pUi, const void *pId, const CUIRect &Hit, float Current, CUIRect *pHandle)
-{
-	Current = std::clamp(Current, 0.0f, 1.0f);
-	const float HandleH = std::min(26.0f, std::max(12.0f, Hit.h * 0.28f));
-	const float HandleW = std::min(6.0f, Hit.w);
-	CUIRect Handle;
-	Handle.w = HandleW;
-	Handle.h = HandleH;
-	Handle.x = Hit.x + (Hit.w - Handle.w) * 0.5f;
-	const float Travel = std::max(1.0f, Hit.h - Handle.h);
-	Handle.y = Hit.y + Travel * Current;
-
-	static float s_GrabOffset = 0.0f;
-	bool Grabbed = false;
-	if(pUi->CheckActiveItem(pId))
-	{
-		if(pUi->MouseButton(0))
-			Grabbed = true;
-		else
-			pUi->SetActiveItem(nullptr);
-	}
-	else if(pUi->HotItem() == pId)
-	{
-		if(pUi->MouseHovered(&Handle) && pUi->MouseButton(0))
+		const std::string_view Url(Thumbnail.u.string.ptr, Thumbnail.u.string.length);
+		if(!Url.starts_with(VOTE_THUMBNAIL_PREFIX) || !Url.ends_with(".png"))
+			return {};
+		const size_t PrefixLength = str_length(VOTE_THUMBNAIL_PREFIX);
+		if(Url.size() <= PrefixLength + 4)
+			return {};
+		std::string Slug(Url.substr(PrefixLength, Url.size() - PrefixLength - 4));
+		if(Slug.size() > 63 || !str_utf8_check(Slug.c_str()))
+			return {};
+		for(const unsigned char C : Slug)
 		{
-			pUi->SetActiveItem(pId);
-			s_GrabOffset = pUi->MouseY() - Handle.y;
-			Grabbed = true;
+			if(!((C >= 'a' && C <= 'z') || (C >= 'A' && C <= 'Z') || (C >= '0' && C <= '9') || C == '_' || C == '-' || C >= 128))
+				return {};
 		}
-		else if(pUi->MouseButtonClicked(0))
-		{
-			pUi->SetActiveItem(pId);
-			s_GrabOffset = Handle.h * 0.5f;
-			Grabbed = true;
-		}
+		return Slug;
 	}
-	if(pUi->MouseHovered(&Hit) && !pUi->MouseButton(0))
-		pUi->SetHotItem(pId);
 
-	if(Grabbed)
+	class CPreviewViewport
 	{
-		const float Cur = pUi->MouseY() - s_GrabOffset;
-		Current = std::clamp((Cur - Hit.y) / Travel, 0.0f, 1.0f);
-		Handle.y = Hit.y + Travel * Current;
-	}
+		IGraphics *m_pGraphics;
+		bool m_Pushed = false;
 
-	if(pHandle != nullptr)
-		*pHandle = Handle;
-	return Current;
-}
+	public:
+		explicit CPreviewViewport(IGraphics *pGraphics) :
+			m_pGraphics(pGraphics) {}
 
-bool IsSafeMapName(const char *pName)
-{
-	if(pName == nullptr || pName[0] == '\0' || str_has_cc(pName))
-		return false;
-	const int Len = str_length(pName);
-	if(Len <= 0 || Len >= MAX_MAP_LENGTH)
-		return false;
-	if(str_find(pName, "/") != nullptr || str_find(pName, "\\") != nullptr || str_find(pName, "..") != nullptr)
-		return false;
-	return true;
-}
+		~CPreviewViewport()
+		{
+			if(m_Pushed)
+				m_pGraphics->PopPreviewViewport();
+		}
 
-struct SFindDownloadedMapCtx
-{
-	const char *m_pRawPrefix;
-	const char *m_pSanitizedPrefix;
-	char *m_pOutPath;
-	int m_OutPathSize;
-	bool m_Found = false;
-};
-
-int FindDownloadedMapCallback(const char *pName, int IsDir, int DirType, void *pUser)
-{
-	auto *pCtx = static_cast<SFindDownloadedMapCtx *>(pUser);
-	if(pCtx->m_Found || IsDir || !pName || !str_endswith_nocase(pName, ".map"))
-		return 0;
-
-	const auto MatchesPrefix = [&](const char *pPrefix) {
-		if(!pPrefix || !pPrefix[0])
-			return false;
-		const int PrefixLen = str_length(pPrefix);
-		return str_comp_nocase_num(pName, pPrefix, PrefixLen) == 0 && pName[PrefixLen] == '_';
+		void Push(int X, int Y, int W, int H)
+		{
+			m_pGraphics->PushPreviewViewport(X, Y, W, H);
+			m_Pushed = true;
+		}
 	};
 
-	if(MatchesPrefix(pCtx->m_pRawPrefix) || MatchesPrefix(pCtx->m_pSanitizedPrefix))
+	void DrawOutsideRoundedCorners(IGraphics *pGraphics, float x, float y, float w, float h, float r, ColorRGBA Color)
 	{
-		str_format(pCtx->m_pOutPath, pCtx->m_OutPathSize, "downloadedmaps/%s", pName);
-		pCtx->m_Found = true;
-		return 1;
+		if(r <= 0.0f || w < r * 2.0f || h < r * 2.0f)
+			return;
+
+		const int NumSegments = 8;
+		IGraphics::CFreeformItem aItems[NumSegments * 4];
+		int Num = 0;
+		const float Step = pi / 2.0f / NumSegments;
+		for(int i = 0; i < NumSegments; i++)
+		{
+			const float A0 = i * Step;
+			const float A1 = (i + 1) * Step;
+			const float C0 = std::cos(A0);
+			const float S0 = std::sin(A0);
+			const float C1 = std::cos(A1);
+			const float S1 = std::sin(A1);
+			const float Ax0 = x + (1.0f - C0) * r;
+			const float Ay0 = y + (1.0f - S0) * r;
+			const float Ax1 = x + (1.0f - C1) * r;
+			const float Ay1 = y + (1.0f - S1) * r;
+			aItems[Num++] = IGraphics::CFreeformItem(x, y, Ax0, Ay0, Ax1, Ay1, Ax1, Ay1);
+			aItems[Num++] = IGraphics::CFreeformItem(x + w, y, x + w - (Ax0 - x), Ay0, x + w - (Ax1 - x), Ay1, x + w - (Ax1 - x), Ay1);
+			aItems[Num++] = IGraphics::CFreeformItem(x, y + h, Ax0, y + h - (Ay0 - y), Ax1, y + h - (Ay1 - y), Ax1, y + h - (Ay1 - y));
+			aItems[Num++] = IGraphics::CFreeformItem(x + w, y + h, x + w - (Ax0 - x), y + h - (Ay0 - y), x + w - (Ax1 - x), y + h - (Ay1 - y), x + w - (Ax1 - x), y + h - (Ay1 - y));
+		}
+
+		pGraphics->TextureClear();
+		pGraphics->QuadsBegin();
+		pGraphics->SetColor(Color);
+		pGraphics->QuadsDrawFreeform(aItems, Num);
+		pGraphics->QuadsEnd();
 	}
-	return 0;
-}
+
+	float ZoomForView(float Aspect, float WorldH)
+	{
+		const float Amount = 1150.0f * 1000.0f;
+		const float WMax = 1500.0f;
+		const float HMax = 1050.0f;
+		const float SafeAspect = std::max(Aspect, 0.001f);
+		const float Div = std::sqrt(Amount) / std::sqrt(SafeAspect);
+		const float PreW = Div * SafeAspect;
+		float PreH = Div;
+		if(PreW > WMax)
+		{
+			PreH = WMax / SafeAspect;
+		}
+		if(PreH > HMax)
+		{
+			PreH = HMax;
+		}
+		if(PreH <= 0.0f)
+			return 1.0f;
+		return std::max(WorldH / PreH, 0.05f);
+	}
+
+	void DrawGripStroke(IGraphics::CFreeformItem *pItem, float X0, float Y0, float X1, float Y1, float Thick)
+	{
+		const float Dx = X1 - X0;
+		const float Dy = Y1 - Y0;
+		const float Len = std::sqrt(Dx * Dx + Dy * Dy);
+		const float Nx = -Dy / Len * Thick * 0.5f;
+		const float Ny = Dx / Len * Thick * 0.5f;
+		*pItem = IGraphics::CFreeformItem(X0 + Nx, Y0 + Ny, X1 + Nx, Y1 + Ny, X0 - Nx, Y0 - Ny, X1 - Nx, Y1 - Ny);
+	}
+
+	void DrawResizeGrip(IGraphics *pGraphics, float Right, float Bottom)
+	{
+		IGraphics::CFreeformItem aItems[3];
+		const float Pad = 2.5f;
+		const float Step = 3.8f;
+		for(int i = 0; i < 3; i++)
+		{
+			const float Dist = Pad + (i + 1) * Step;
+			DrawGripStroke(&aItems[i], Right - Dist, Bottom - Pad, Right - Pad, Bottom - Dist, 1.45f);
+		}
+		pGraphics->TextureClear();
+		pGraphics->QuadsBegin();
+		pGraphics->SetColor(0.22f, 0.22f, 0.24f, 0.95f);
+		pGraphics->QuadsDrawFreeform(aItems, 3);
+		pGraphics->QuadsEnd();
+	}
+
+	ColorRGBA CategoryColor(const char *pCategory)
+	{
+		if(str_comp_nocase(pCategory, "Novice") == 0)
+			return ColorRGBA(0.35f, 0.95f, 0.45f, 1.0f);
+		if(str_comp_nocase(pCategory, "Moderate") == 0)
+			return ColorRGBA(0.95f, 0.85f, 0.25f, 1.0f);
+		if(str_comp_nocase(pCategory, "Brutal") == 0)
+			return ColorRGBA(1.0f, 0.55f, 0.15f, 1.0f);
+		if(str_comp_nocase(pCategory, "Insane") == 0)
+			return ColorRGBA(1.0f, 0.25f, 0.35f, 1.0f);
+		if(str_comp_nocase(pCategory, "Dummy") == 0)
+			return ColorRGBA(0.35f, 0.75f, 1.0f, 1.0f);
+		if(str_comp_nocase(pCategory, "Solo") == 0)
+			return ColorRGBA(0.85f, 0.45f, 1.0f, 1.0f);
+		if(str_comp_nocase(pCategory, "DDmax") == 0)
+			return ColorRGBA(0.25f, 0.9f, 0.85f, 1.0f);
+		if(str_comp_nocase(pCategory, "Oldschool") == 0)
+			return ColorRGBA(0.75f, 0.75f, 0.75f, 1.0f);
+		if(str_comp_nocase(pCategory, "Race") == 0)
+			return ColorRGBA(0.45f, 0.9f, 0.55f, 1.0f);
+		if(str_comp_nocase(pCategory, "Block") == 0)
+			return ColorRGBA(1.0f, 0.4f, 0.4f, 1.0f);
+		if(str_comp_nocase(pCategory, "Fun") == 0)
+			return ColorRGBA(0.95f, 0.55f, 0.95f, 1.0f);
+		return ColorRGBA(1.0f, 1.0f, 1.0f, 1.0f);
+	}
+
+	float DoZoomHandle(CUi *pUi, const void *pId, const CUIRect &Hit, float Current, CUIRect *pHandle)
+	{
+		Current = std::clamp(Current, 0.0f, 1.0f);
+		const float HandleH = std::min(26.0f, std::max(12.0f, Hit.h * 0.28f));
+		const float HandleW = std::min(6.0f, Hit.w);
+		CUIRect Handle;
+		Handle.w = HandleW;
+		Handle.h = HandleH;
+		Handle.x = Hit.x + (Hit.w - Handle.w) * 0.5f;
+		const float Travel = std::max(1.0f, Hit.h - Handle.h);
+		Handle.y = Hit.y + Travel * Current;
+
+		if(pHandle != nullptr)
+			*pHandle = Handle;
+		return Current;
+	}
+
+	bool IsSafeMapName(const char *pName)
+	{
+		if(pName == nullptr || pName[0] == '\0' || str_has_cc(pName))
+			return false;
+		const int Len = str_length(pName);
+		if(Len <= 0 || Len >= MAX_MAP_LENGTH)
+			return false;
+		if(str_find(pName, "/") != nullptr || str_find(pName, "\\") != nullptr || str_find(pName, "..") != nullptr)
+			return false;
+		return true;
+	}
+
+	struct SFindDownloadedMapCtx
+	{
+		const char *m_pRawPrefix;
+		const char *m_pSanitizedPrefix;
+		char *m_pOutPath;
+		int m_OutPathSize;
+		bool m_Found = false;
+	};
+
+	int FindDownloadedMapCallback(const char *pName, int IsDir, int DirType, void *pUser)
+	{
+		auto *pCtx = static_cast<SFindDownloadedMapCtx *>(pUser);
+		if(pCtx->m_Found || IsDir || !pName || !str_endswith_nocase(pName, ".map"))
+			return 0;
+
+		const auto MatchesPrefix = [&](const char *pPrefix) {
+			if(!pPrefix || !pPrefix[0])
+				return false;
+			const int PrefixLen = str_length(pPrefix);
+			return str_comp_nocase_num(pName, pPrefix, PrefixLen) == 0 && pName[PrefixLen] == '_';
+		};
+
+		if(MatchesPrefix(pCtx->m_pRawPrefix) || MatchesPrefix(pCtx->m_pSanitizedPrefix))
+		{
+			str_format(pCtx->m_pOutPath, pCtx->m_OutPathSize, "downloadedmaps/%s", pName);
+			pCtx->m_Found = true;
+			return 1;
+		}
+		return 0;
+	}
 }
 
 struct SPreviewSlot
@@ -345,67 +312,67 @@ struct SMapDifficulty
 
 namespace
 {
-using TMapCatalog = std::unordered_map<std::string, SMapDifficulty>;
+	using TMapCatalog = std::unordered_map<std::string, SMapDifficulty>;
 
-bool ParseMapCatalog(const char *pJsonData, unsigned Length, TMapCatalog &Entries);
+	bool ParseMapCatalog(const char *pJsonData, unsigned Length, TMapCatalog &Entries);
 
-std::string MapCatalogCachePath(IStorage *pStorage)
-{
-	char aPath[IO_MAX_PATH_LENGTH];
-	pStorage->GetCompletePath(IStorage::TYPE_SAVE, MAPINFO_CACHE_PATH, aPath, sizeof(aPath));
-	return aPath;
-}
-
-class CMapCatalogJob : public IJob
-{
-	std::string m_Path;
-	std::shared_ptr<const char> m_pData;
-	unsigned m_Length = 0;
-
-	void Run() override
+	std::string MapCatalogCachePath(IStorage *pStorage)
 	{
-		if(m_pData)
+		char aPath[IO_MAX_PATH_LENGTH];
+		pStorage->GetCompletePath(IStorage::TYPE_SAVE, MAPINFO_CACHE_PATH, aPath, sizeof(aPath));
+		return aPath;
+	}
+
+	class CMapCatalogJob : public IJob
+	{
+		std::string m_Path;
+		std::shared_ptr<const char> m_pData;
+		unsigned m_Length = 0;
+
+		void Run() override
 		{
-			if(ParseMapCatalog(m_pData.get(), m_Length, m_Entries) && !m_Path.empty() && State() != STATE_ABORTED)
+			if(m_pData)
 			{
-				if(IOHANDLE File = io_open(m_Path.c_str(), IOFLAG_WRITE))
+				if(ParseMapCatalog(m_pData.get(), m_Length, m_Entries) && !m_Path.empty() && State() != STATE_ABORTED)
 				{
-					io_write(File, m_pData.get(), m_Length);
-					io_close(File);
+					if(IOHANDLE File = io_open(m_Path.c_str(), IOFLAG_WRITE))
+					{
+						io_write(File, m_pData.get(), m_Length);
+						io_close(File);
+					}
 				}
+				m_pData.reset();
+				return;
 			}
-			m_pData.reset();
-			return;
+
+			IOHANDLE File = io_open(m_Path.c_str(), IOFLAG_READ);
+			if(!File)
+				return;
+			const int64_t Length = io_length(File);
+			if(Length > 0 && Length <= MAX_MAPINFO_BYTES)
+			{
+				const unsigned Size = static_cast<unsigned>(Length);
+				std::vector<char> vData(Size);
+				const bool Read = io_read(File, vData.data(), Size) == Size;
+				io_close(File);
+				if(Read && State() != STATE_ABORTED)
+					ParseMapCatalog(vData.data(), Size, m_Entries);
+			}
+			else
+				io_close(File);
 		}
 
-		IOHANDLE File = io_open(m_Path.c_str(), IOFLAG_READ);
-		if(!File)
-			return;
-		const int64_t Length = io_length(File);
-		if(Length > 0 && Length <= MAX_MAPINFO_BYTES)
+	public:
+		TMapCatalog m_Entries;
+
+		explicit CMapCatalogJob(std::string Path, std::shared_ptr<const char> pData = {}, unsigned Length = 0) :
+			m_Path(std::move(Path)),
+			m_pData(std::move(pData)),
+			m_Length(Length)
 		{
-			const unsigned Size = static_cast<unsigned>(Length);
-			std::vector<char> vData(Size);
-			const bool Read = io_read(File, vData.data(), Size) == Size;
-			io_close(File);
-			if(Read && State() != STATE_ABORTED)
-				ParseMapCatalog(vData.data(), Size, m_Entries);
+			Abortable(true);
 		}
-		else
-			io_close(File);
-	}
-
-public:
-	TMapCatalog m_Entries;
-
-	explicit CMapCatalogJob(std::string Path, std::shared_ptr<const char> pData = {}, unsigned Length = 0) :
-		m_Path(std::move(Path)),
-		m_pData(std::move(pData)),
-		m_Length(Length)
-	{
-		Abortable(true);
-	}
-};
+	};
 }
 
 struct SMapDatabase
@@ -746,31 +713,28 @@ void CServerMapPreview::FormatKey(char *pKey, int KeySize, const CServerInfo *pI
 	}
 }
 
-bool CServerMapPreview::FindLocalMap(const CServerInfo *pInfo)
+int CServerMapPreview::FindLocalMap(const CServerInfo *pInfo)
 {
 	if(pInfo->m_HasMapSha256)
 	{
 		char aSha256[SHA256_MAXSTRSIZE];
 		sha256_str(pInfo->m_MapSha256, aSha256, sizeof(aSha256));
 		str_format(m_aMapPath, sizeof(m_aMapPath), "downloadedmaps/%s_%s.map", pInfo->m_aMap, aSha256);
-		if(Storage()->FileExists(m_aMapPath, IStorage::TYPE_SAVE))
-			return true;
+		if(BestClient::IsSafeCachePath(Storage(), IStorage::TYPE_SAVE, m_aMapPath, false))
+			return IStorage::TYPE_SAVE;
 	}
 
 	str_format(m_aMapPath, sizeof(m_aMapPath), "maps/%s.map", pInfo->m_aMap);
-	return Storage()->FileExists(m_aMapPath, IStorage::TYPE_ALL);
+	for(int Type = 0; Type < Storage()->NumPaths(); ++Type)
+	{
+		if(BestClient::IsSafeCachePath(Storage(), Type, m_aMapPath, false))
+			return Type;
+	}
+	return -1;
 }
 
 bool CServerMapPreview::BuildUrl(char *pUrl, int UrlSize, const CServerInfo *pInfo) const
 {
-	if(pInfo->m_aMapUrl[0] != '\0')
-	{
-		if(str_length(pInfo->m_aMapUrl) >= UrlSize || str_has_cc(pInfo->m_aMapUrl) || !str_startswith(pInfo->m_aMapUrl, "https://"))
-			return false;
-		str_copy(pUrl, pInfo->m_aMapUrl, UrlSize);
-		return true;
-	}
-
 	if(!pInfo->m_HasMapSha256 || str_has_cc(g_Config.m_ClMapDownloadUrl) || !str_startswith(g_Config.m_ClMapDownloadUrl, "https://"))
 		return false;
 
@@ -778,7 +742,7 @@ bool CServerMapPreview::BuildUrl(char *pUrl, int UrlSize, const CServerInfo *pIn
 	sha256_str(pInfo->m_MapSha256, aSha256, sizeof(aSha256));
 	char aFilename[IO_MAX_PATH_LENGTH];
 	str_format(aFilename, sizeof(aFilename), "%s_%s.map", pInfo->m_aMap, aSha256);
-	char aEscaped[256];
+	char aEscaped[3 * (MAX_MAP_LENGTH + SHA256_MAXSTRSIZE + 5)];
 	EscapeUrl(aEscaped, aFilename);
 
 	char aBase[128];
@@ -805,11 +769,14 @@ bool CServerMapPreview::StartDownload(const CServerInfo *pInfo)
 	sha256_str(pInfo->m_MapSha256, aSha256, sizeof(aSha256));
 	str_format(m_aMapPath, sizeof(m_aMapPath), "downloadedmaps/%s_%s.map", pInfo->m_aMap, aSha256);
 
-	const int64_t MaxSize = pInfo->m_MapSize > 0 ? pInfo->m_MapSize : MAX_MAP_BYTES;
+	if(!BestClient::IsSafeCachePath(Storage(), IStorage::TYPE_SAVE, m_aMapPath, true))
+		return false;
+	const int64_t MaxSize = pInfo->m_MapSize > 0 ? std::min<int64_t>(pInfo->m_MapSize, MAX_MAP_BYTES) : MAX_MAP_BYTES;
 	m_DownloadIsPreviewFile = false;
 	m_pDownload = HttpGetFile(aUrl, Storage(), m_aMapPath, IStorage::TYPE_SAVE);
 	m_pDownload->Timeout(CTimeout{g_Config.m_ClMapDownloadConnectTimeoutMs, 0, g_Config.m_ClMapDownloadLowSpeedLimit, g_Config.m_ClMapDownloadLowSpeedTime});
 	m_pDownload->MaxResponseSize(MaxSize);
+	m_pDownload->FollowRedirects(false);
 	m_pDownload->ExpectSha256(pInfo->m_MapSha256);
 	m_pDownload->SkipByFileTime(false);
 	m_pDownload->LogProgress(HTTPLOG::NONE);
@@ -901,10 +868,14 @@ bool CServerMapPreview::StartDownloadByName(const char *pMapName)
 	Storage()->CreateFolder("downloadedmaps/previews", IStorage::TYPE_SAVE);
 	str_format(m_aMapPath, sizeof(m_aMapPath), "downloadedmaps/previews/%s.map", aSanitized);
 
+	if(!BestClient::IsSafeCachePath(Storage(), IStorage::TYPE_SAVE, m_aMapPath, true))
+		return false;
+
 	m_DownloadIsPreviewFile = true;
 	m_pDownload = HttpGetFile(aUrl, Storage(), m_aMapPath, IStorage::TYPE_SAVE);
 	m_pDownload->Timeout(CTimeout{g_Config.m_ClMapDownloadConnectTimeoutMs, 0, g_Config.m_ClMapDownloadLowSpeedLimit, g_Config.m_ClMapDownloadLowSpeedTime});
 	m_pDownload->MaxResponseSize(MAX_MAP_BYTES);
+	m_pDownload->FollowRedirects(false);
 	m_pDownload->SkipByFileTime(false);
 	m_pDownload->FailOnErrorStatus(false);
 	m_pDownload->LogProgress(HTTPLOG::NONE);
@@ -992,7 +963,7 @@ bool CServerMapPreview::LoadLocal(const char *pName, const char *pPath)
 	Clear();
 	str_copy(m_aMapName, pName);
 	str_copy(m_aMapPath, pPath);
-	if(!LoadMap())
+	if(!LoadMap(IStorage::TYPE_ALL))
 		return false;
 	m_State = EState::READY;
 	return true;
@@ -1012,7 +983,7 @@ void CServerMapPreview::RenderLocal(const CUIRect &Rect, vec2 Center, float Tile
 	RenderMap(Rect);
 }
 
-bool CServerMapPreview::LoadMap()
+bool CServerMapPreview::LoadMap(int StorageType)
 {
 	ParkSlot();
 	m_pSlot = std::make_unique<SPreviewSlot>();
@@ -1023,7 +994,7 @@ bool CServerMapPreview::LoadMap()
 	str_copy(m_pSlot->m_aMapPath, m_aMapPath);
 
 	m_pSlot->m_pMap = CreateMap();
-	if(!m_pSlot->m_pMap->Load(m_aMapName, Storage(), m_aMapPath, IStorage::TYPE_ALL))
+	if(!m_pSlot->m_pMap->Load(m_aMapName, Storage(), m_aMapPath, StorageType))
 	{
 		UnloadMap();
 		return false;
@@ -1058,11 +1029,11 @@ void CServerMapPreview::PollDownload()
 	if(m_State != EState::DOWNLOADING || m_pDownload == nullptr || !m_pDownload->Done())
 		return;
 
-	const bool Ok = m_pDownload->State() == EHttpState::DONE && m_pDownload->StatusCode() == 200 && Storage()->FileExists(m_aMapPath, IStorage::TYPE_SAVE);
+	const bool Ok = m_pDownload->State() == EHttpState::DONE && m_pDownload->StatusCode() == 200 && BestClient::IsSafeCachePath(Storage(), IStorage::TYPE_SAVE, m_aMapPath, false);
 	const bool IsPreviewFile = m_DownloadIsPreviewFile;
 	m_DownloadIsPreviewFile = false;
 	m_pDownload.reset();
-	if(Ok && LoadMap())
+	if(Ok && LoadMap(IStorage::TYPE_SAVE))
 		m_State = EState::READY;
 	else
 	{
@@ -1081,7 +1052,7 @@ void CServerMapPreview::MarkUnavailable(const CServerInfo *pInfo)
 	FormatKey(aKey, sizeof(aKey), pInfo);
 	if(str_comp(aKey, m_aKey) == 0 && m_State != EState::EMPTY)
 		return;
-	if(pInfo->m_aMap[0] != '\0' && (pInfo->m_HasMapSha256 || FindLocalMap(pInfo)))
+	if(str_valid_filename(pInfo->m_aMap) && (pInfo->m_HasMapSha256 || FindLocalMap(pInfo) >= 0))
 		return;
 
 	AbortDownload();
@@ -1098,7 +1069,7 @@ void CServerMapPreview::SetServer(const CServerInfo *pInfo)
 	m_aPendingDownloadKey[0] = '\0';
 	m_aPendingDownloadMap[0] = '\0';
 
-	if(pInfo == nullptr || pInfo->m_aMap[0] == '\0')
+	if(pInfo == nullptr || !str_valid_filename(pInfo->m_aMap))
 	{
 		MarkUnavailable(pInfo);
 		return;
@@ -1122,9 +1093,10 @@ void CServerMapPreview::SetServer(const CServerInfo *pInfo)
 	str_copy(m_aMapName, pInfo->m_aMap);
 	m_Zoom = ZOOM_MAX;
 
-	if(FindLocalMap(pInfo))
+	const int StorageType = FindLocalMap(pInfo);
+	if(StorageType >= 0)
 	{
-		m_State = LoadMap() ? EState::READY : EState::FAILED;
+		m_State = LoadMap(StorageType) ? EState::READY : EState::FAILED;
 		return;
 	}
 	if(pInfo->m_HasMapSha256 && StartDownload(pInfo))
@@ -1217,7 +1189,7 @@ void CServerMapPreview::SetMapByName(const char *pMapName)
 
 	if(FindLocalMapByName(pMapName))
 	{
-		m_State = LoadMap() ? EState::READY : EState::FAILED;
+		m_State = LoadMap(IStorage::TYPE_ALL) ? EState::READY : EState::FAILED;
 		return;
 	}
 
@@ -1519,7 +1491,7 @@ bool CServerMapPreview::ResolveVoteThumbnail(const char *pName, const char *pMap
 		}
 	}
 	return m_pMapInfoRequest == nullptr &&
-		(m_pMapDatabase == nullptr || (!m_pMapDatabase->m_pCacheJob && !m_pMapDatabase->m_pHttpJob));
+	       (m_pMapDatabase == nullptr || (!m_pMapDatabase->m_pCacheJob && !m_pMapDatabase->m_pHttpJob));
 }
 
 void CServerMapPreview::ParseMapDatabase(const char *pJsonData, unsigned Length)
@@ -1531,101 +1503,99 @@ void CServerMapPreview::ParseMapDatabase(const char *pJsonData, unsigned Length)
 
 namespace
 {
-bool ParseMapCatalog(const char *pJsonData, unsigned Length, TMapCatalog &Entries)
-{
-	json_settings JsonSettings{};
-	char aError[256];
-	json_value *pJson = JsonParseEx(&JsonSettings, (const json_char *)pJsonData, Length, aError);
-	if(pJson == nullptr)
-		return false;
-
-	int Added = 0;
-	const auto ParseItem = [&](const json_value &Item) {
-		if(Added >= MAX_MAPINFO_ENTRIES || Item.type != json_object)
-			return;
-		const json_value &Name = Item["name"];
-		if(Name.type != json_string || Name.u.string.ptr == nullptr || Name.u.string.ptr[0] == '\0')
-			return;
-		if(str_has_cc(Name.u.string.ptr) || str_length(Name.u.string.ptr) >= MAX_MAP_LENGTH)
-			return;
-
-		SMapDifficulty Entry;
-		Entry.m_Name = Name.u.string.ptr;
-		const json_value &Type = Item["type"];
-		const json_value &Server = Item["server"];
-		const json_value *pType = Type.type == json_string ? &Type : (Server.type == json_string ? &Server : nullptr);
-		if(pType != nullptr && pType->u.string.ptr != nullptr && !str_has_cc(pType->u.string.ptr))
-			str_copy(Entry.m_aType, pType->u.string.ptr);
-
-		const json_value &Stars = Item["stars"];
-		const json_value &Difficulty = Item["difficulty"];
-		if(Difficulty.type == json_integer && Difficulty.u.integer >= 0 && Difficulty.u.integer <= 5)
-			Entry.m_VoteStars = static_cast<int>(Difficulty.u.integer);
-		const json_value &Mapper = Item["mapper"];
-		if(Mapper.type == json_string && Mapper.u.string.ptr != nullptr && Mapper.u.string.length < 64 &&
-			static_cast<unsigned>(str_length(Mapper.u.string.ptr)) == Mapper.u.string.length && !str_has_cc(Mapper.u.string.ptr))
-			Entry.m_Mapper = Mapper.u.string.ptr;
-		Entry.m_ThumbnailSlug = VoteThumbnailSlug(Item["thumbnail"]);
-		const json_value *pStars = nullptr;
-		if(Stars.type == json_integer || Stars.type == json_double || Stars.type == json_string)
-			pStars = &Stars;
-		else if(Difficulty.type == json_integer || Difficulty.type == json_double || Difficulty.type == json_string)
-			pStars = &Difficulty;
-		if(pStars != nullptr)
-		{
-			int StarsValue = 0;
-			if(pStars->type == json_integer)
-				StarsValue = (int)pStars->u.integer;
-			else if(pStars->type == json_double)
-				StarsValue = (int)std::lround(pStars->u.dbl);
-			else if(pStars->u.string.ptr != nullptr)
-				StarsValue = str_toint(pStars->u.string.ptr);
-			Entry.m_Stars = std::clamp(StarsValue, 0, 5);
-		}
-
-		const json_value &Points = Item["points"];
-		if(Points.type == json_integer)
-			Entry.m_Points = std::max(0, (int)Points.u.integer);
-		else if(Points.type == json_double)
-			Entry.m_Points = std::max(0, (int)std::lround(Points.u.dbl));
-		else if(Points.type == json_string && Points.u.string.ptr != nullptr)
-			Entry.m_Points = std::max(0, str_toint(Points.u.string.ptr));
-
-		char aKey[MAX_MAP_LENGTH];
-		str_utf8_tolower(Name.u.string.ptr, aKey, sizeof(aKey));
-		Entries[aKey] = std::move(Entry);
-		++Added;
-	};
-
-	if(pJson->type == json_array)
+	bool ParseMapCatalog(const char *pJsonData, unsigned Length, TMapCatalog &Entries)
 	{
-		for(unsigned i = 0; i < pJson->u.array.length && Added < MAX_MAPINFO_ENTRIES; ++i)
-			ParseItem((*pJson)[i]);
-	}
-	else if(pJson->type == json_object)
-	{
-		const json_value &Maps = (*pJson)["maps"];
-		const json_value &Releases = (*pJson)["releases"];
-		const json_value *pArr = Maps.type == json_array ? &Maps : (Releases.type == json_array ? &Releases : nullptr);
-		if(pArr != nullptr)
-		{
-			for(unsigned i = 0; i < pArr->u.array.length && Added < MAX_MAPINFO_ENTRIES; ++i)
-				ParseItem((*pArr)[i]);
-		}
-		else
-		{
-			for(unsigned i = 0; i < pJson->u.object.length && Added < MAX_MAPINFO_ENTRIES; ++i)
+		json_value *pJson = BestClient::ParseBoundedJson(pJsonData, Length, 64 * 1024 * 1024);
+		if(pJson == nullptr)
+			return false;
+
+		int Added = 0;
+		const auto ParseItem = [&](const json_value &Item) {
+			if(Added >= MAX_MAPINFO_ENTRIES || Item.type != json_object)
+				return;
+			const json_value &Name = Item["name"];
+			if(Name.type != json_string || Name.u.string.ptr == nullptr || Name.u.string.ptr[0] == '\0')
+				return;
+			if(str_has_cc(Name.u.string.ptr) || str_length(Name.u.string.ptr) >= MAX_MAP_LENGTH)
+				return;
+
+			SMapDifficulty Entry;
+			Entry.m_Name = Name.u.string.ptr;
+			const json_value &Type = Item["type"];
+			const json_value &Server = Item["server"];
+			const json_value *pType = Type.type == json_string ? &Type : (Server.type == json_string ? &Server : nullptr);
+			if(pType != nullptr && pType->u.string.ptr != nullptr && !str_has_cc(pType->u.string.ptr))
+				str_copy(Entry.m_aType, pType->u.string.ptr);
+
+			const json_value &Stars = Item["stars"];
+			const json_value &Difficulty = Item["difficulty"];
+			if(Difficulty.type == json_integer && Difficulty.u.integer >= 0 && Difficulty.u.integer <= 5)
+				Entry.m_VoteStars = static_cast<int>(Difficulty.u.integer);
+			const json_value &Mapper = Item["mapper"];
+			if(Mapper.type == json_string && Mapper.u.string.ptr != nullptr && Mapper.u.string.length < 64 &&
+				static_cast<unsigned>(str_length(Mapper.u.string.ptr)) == Mapper.u.string.length && !str_has_cc(Mapper.u.string.ptr))
+				Entry.m_Mapper = Mapper.u.string.ptr;
+			Entry.m_ThumbnailSlug = VoteThumbnailSlug(Item["thumbnail"]);
+			const json_value *pStars = nullptr;
+			if(Stars.type == json_integer || Stars.type == json_double || Stars.type == json_string)
+				pStars = &Stars;
+			else if(Difficulty.type == json_integer || Difficulty.type == json_double || Difficulty.type == json_string)
+				pStars = &Difficulty;
+			if(pStars != nullptr)
 			{
-				const json_value *pValue = pJson->u.object.values[i].value;
-				if(pValue != nullptr)
-					ParseItem(*pValue);
+				int StarsValue = 0;
+				if(pStars->type == json_integer)
+					StarsValue = (int)pStars->u.integer;
+				else if(pStars->type == json_double)
+					StarsValue = (int)std::lround(pStars->u.dbl);
+				else if(pStars->u.string.ptr != nullptr)
+					StarsValue = str_toint(pStars->u.string.ptr);
+				Entry.m_Stars = std::clamp(StarsValue, 0, 5);
+			}
+
+			const json_value &Points = Item["points"];
+			if(Points.type == json_integer)
+				Entry.m_Points = std::max(0, (int)Points.u.integer);
+			else if(Points.type == json_double)
+				Entry.m_Points = std::max(0, (int)std::lround(Points.u.dbl));
+			else if(Points.type == json_string && Points.u.string.ptr != nullptr)
+				Entry.m_Points = std::max(0, str_toint(Points.u.string.ptr));
+
+			char aKey[MAX_MAP_LENGTH];
+			str_utf8_tolower(Name.u.string.ptr, aKey, sizeof(aKey));
+			Entries[aKey] = std::move(Entry);
+			++Added;
+		};
+
+		if(pJson->type == json_array)
+		{
+			for(unsigned i = 0; i < pJson->u.array.length && Added < MAX_MAPINFO_ENTRIES; ++i)
+				ParseItem((*pJson)[i]);
+		}
+		else if(pJson->type == json_object)
+		{
+			const json_value &Maps = (*pJson)["maps"];
+			const json_value &Releases = (*pJson)["releases"];
+			const json_value *pArr = Maps.type == json_array ? &Maps : (Releases.type == json_array ? &Releases : nullptr);
+			if(pArr != nullptr)
+			{
+				for(unsigned i = 0; i < pArr->u.array.length && Added < MAX_MAPINFO_ENTRIES; ++i)
+					ParseItem((*pArr)[i]);
+			}
+			else
+			{
+				for(unsigned i = 0; i < pJson->u.object.length && Added < MAX_MAPINFO_ENTRIES; ++i)
+				{
+					const json_value *pValue = pJson->u.object.values[i].value;
+					if(pValue != nullptr)
+						ParseItem(*pValue);
+				}
 			}
 		}
-	}
 
-	json_value_free(pJson);
-	return Added != 0;
-}
+		json_value_free(pJson);
+		return Added != 0;
+	}
 }
 
 bool CServerMapPreview::DifficultyText(char *pText, int TextSize, ColorRGBA *pColor) const
