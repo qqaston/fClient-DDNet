@@ -8,6 +8,7 @@
 #include <base/log.h>
 #include <base/math.h>
 #include <base/mem.h>
+#include <base/time.h>
 
 #include <engine/engine.h>
 #include <engine/gfx/image_manipulation.h>
@@ -377,6 +378,195 @@ void CMapImages::OnMapLoad()
 void CMapImages::LoadBackground(class CLayers *pLayers, class IMap *pMap)
 {
 	OnMapLoadImpl(pLayers, pMap);
+}
+
+bool CMapImages::PrepareImagesCpu(IGraphics *pGraphics, IStorage *pStorage, class CLayers *pLayers, class IMap *pMap, bool IsSixup, int TextureLoadFlags, bool HasTextureArrays, SPreparedMapImages &Out, const std::atomic<bool> *pAbort)
+{
+	Out.Free();
+	if(!pGraphics || !pStorage || !pLayers || !pMap)
+		return false;
+
+	const auto Aborted = [&]() {
+		return pAbort && pAbort->load(std::memory_order_relaxed);
+	};
+
+	int Start = 0;
+	int Count = 0;
+	pMap->GetType(MAPITEMTYPE_IMAGE, &Start, &Count);
+	Count = std::clamp<int>(Count, 0, MAX_MAPIMAGES);
+	Out.m_Count = Count;
+
+	unsigned char aTextureUsedByTileOrQuadLayerFlag[MAX_MAPIMAGES] = {0};
+	for(int GroupIndex = 0; GroupIndex < pLayers->NumGroups(); GroupIndex++)
+	{
+		const CMapItemGroup *pGroup = pLayers->GetGroup(GroupIndex);
+		if(!pGroup)
+			continue;
+
+		for(int LayerIndex = 0; LayerIndex < pGroup->m_NumLayers; LayerIndex++)
+		{
+			const CMapItemLayer *pLayer = pLayers->GetLayer(pGroup->m_StartLayer + LayerIndex);
+			if(!pLayer)
+				continue;
+
+			if(pLayer->m_Type == LAYERTYPE_TILES)
+			{
+				const auto *pLayerTilemap = reinterpret_cast<const CMapItemLayerTilemap *>(pLayer);
+				if(pLayerTilemap->m_Image >= 0 && pLayerTilemap->m_Image < Count)
+					aTextureUsedByTileOrQuadLayerFlag[pLayerTilemap->m_Image] |= 1;
+			}
+			else if(pLayer->m_Type == LAYERTYPE_QUADS)
+			{
+				const auto *pLayerQuads = reinterpret_cast<const CMapItemLayerQuads *>(pLayer);
+				if(pLayerQuads->m_Image >= 0 && pLayerQuads->m_Image < Count)
+					aTextureUsedByTileOrQuadLayerFlag[pLayerQuads->m_Image] |= 2;
+			}
+		}
+	}
+
+	for(int i = 0; i < Count; i++)
+	{
+		if(Aborted())
+		{
+			Out.Free();
+			return false;
+		}
+		if(aTextureUsedByTileOrQuadLayerFlag[i] == 0)
+			continue;
+
+		const int LoadFlag = (((aTextureUsedByTileOrQuadLayerFlag[i] & 1) != 0) ? TextureLoadFlags : 0) |
+				     (((aTextureUsedByTileOrQuadLayerFlag[i] & 2) != 0) ? 0 : (HasTextureArrays ? IGraphics::TEXLOAD_NO_2D_TEXTURE : 0));
+
+		const int ItemSize = pMap->GetItemSize(Start + i);
+		const auto *pImg = static_cast<const CMapItemImage_v2 *>(pMap->GetItem(Start + i));
+		if(!pImg || ItemSize < (int)sizeof(CMapItemImage_v1) ||
+			(pImg->m_Version > 1 && (ItemSize < (int)sizeof(*pImg) || pImg->m_MustBe1 != 1)))
+		{
+			continue;
+		}
+
+		char aName[IO_MAX_PATH_LENGTH];
+		const bool NameWasLoaded = pMap->IsDataLoaded(pImg->m_ImageName);
+		const char *pName = pMap->GetDataString(pImg->m_ImageName);
+		str_copy(aName, pName ? pName : "");
+		if(!NameWasLoaded)
+			pMap->UnloadData(pImg->m_ImageName);
+
+		if(pImg->m_External)
+		{
+			if(aName[0] == '\0')
+				continue;
+
+			bool Translated = false;
+			if(IsSixup)
+			{
+				Translated =
+					!str_comp(aName, "grass_doodads") ||
+					!str_comp(aName, "grass_main") ||
+					!str_comp(aName, "winter_main") ||
+					!str_comp(aName, "generic_shadows") ||
+					!str_comp(aName, "generic_unhookable") ||
+					!str_comp(aName, "easter");
+			}
+
+			SExternalImageTask Task;
+			Task.m_Index = i;
+			Task.m_LoadFlag = LoadFlag;
+			str_format(Task.m_aPath, sizeof(Task.m_aPath), "mapres/%s%s.png", aName, Translated ? "_0.7" : "");
+			if(!Task.Open(pStorage))
+				continue;
+			if(Aborted())
+			{
+				Out.Free();
+				return false;
+			}
+			Task.Load(pGraphics);
+			if(!Task.m_Success)
+				continue;
+
+			SPreparedMapImage Prepared;
+			Prepared.m_Index = i;
+			Prepared.m_LoadFlag = LoadFlag;
+			str_copy(Prepared.m_aTexName, Task.m_aPath);
+			Prepared.m_ImageInfo = std::move(Task.m_ImageInfo);
+			Prepared.m_Valid = Prepared.m_ImageInfo.m_pData != nullptr;
+			if(Prepared.m_Valid)
+				Out.m_vImages.push_back(std::move(Prepared));
+		}
+		else
+		{
+			if(pImg->m_Width <= 0 || pImg->m_Height <= 0)
+				continue;
+
+			const bool ImageWasLoaded = pMap->IsDataLoaded(pImg->m_ImageData);
+			const uint8_t *pRaw = static_cast<const uint8_t *>(pMap->GetData(pImg->m_ImageData));
+			const int DataSize = pMap->GetDataSize(pImg->m_ImageData);
+			const bool SizeValid = pRaw != nullptr && DataSize > 0 &&
+					       (size_t)DataSize / 4 / (size_t)pImg->m_Width >= (size_t)pImg->m_Height;
+			if(SizeValid)
+			{
+				const size_t ByteCount = (size_t)pImg->m_Width * (size_t)pImg->m_Height * 4;
+				uint8_t *pCopy = static_cast<uint8_t *>(malloc(ByteCount));
+				if(pCopy)
+				{
+					mem_copy(pCopy, pRaw, ByteCount);
+					SPreparedMapImage Prepared;
+					Prepared.m_Index = i;
+					Prepared.m_LoadFlag = LoadFlag;
+					str_format(Prepared.m_aTexName, sizeof(Prepared.m_aTexName), "embedded: %s", aName[0] != '\0' ? aName : "(error)");
+					Prepared.m_ImageInfo.m_Width = pImg->m_Width;
+					Prepared.m_ImageInfo.m_Height = pImg->m_Height;
+					Prepared.m_ImageInfo.m_Format = CImageInfo::FORMAT_RGBA;
+					Prepared.m_ImageInfo.m_pData = pCopy;
+					Prepared.m_Valid = true;
+					Out.m_vImages.push_back(std::move(Prepared));
+				}
+			}
+			if(!ImageWasLoaded)
+				pMap->UnloadData(pImg->m_ImageData);
+		}
+	}
+
+	return !Aborted();
+}
+
+void CMapImages::BeginPreparedUpload(int Count)
+{
+	Unload();
+	m_Count = std::clamp<int>(Count, 0, MAX_MAPIMAGES);
+	for(int i = 0; i < m_Count; i++)
+		m_aTextures[i] = Graphics()->NullTexture();
+}
+
+bool CMapImages::UploadPreparedStep(SPreparedMapImages &Prepared, int &NextIndex, int64_t BudgetUs)
+{
+	const int64_t Start = time_get();
+	int Uploaded = 0;
+	while(NextIndex < (int)Prepared.m_vImages.size())
+	{
+		if(Uploaded > 0 && BudgetUs > 0)
+		{
+			const int64_t ElapsedUs = ((time_get() - Start) * 1000000) / time_freq();
+			if(ElapsedUs >= BudgetUs)
+				break;
+		}
+
+		SPreparedMapImage &Item = Prepared.m_vImages[NextIndex++];
+		if(!Item.m_Valid || Item.m_Index < 0 || Item.m_Index >= m_Count || Item.m_ImageInfo.m_pData == nullptr)
+		{
+			Item.m_ImageInfo.Free();
+			continue;
+		}
+
+		IGraphics::CTextureHandle Texture = Graphics()->LoadTextureRawMove(Item.m_ImageInfo, Item.m_LoadFlag, Item.m_aTexName);
+		if(Texture.IsValid() && !Texture.IsNullTexture())
+			m_aTextures[Item.m_Index] = Texture;
+		else
+			m_aTextures[Item.m_Index] = Graphics()->NullTexture();
+		Uploaded++;
+	}
+
+	return NextIndex >= (int)Prepared.m_vImages.size();
 }
 
 static EMapImageModType GetEntitiesModType(const CGameInfo &GameInfo)

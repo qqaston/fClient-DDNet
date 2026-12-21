@@ -783,10 +783,26 @@ void CTClient::RenderMiniVoteHud(bool Preview)
 	CUIRect View = GameClient()->m_Voting.GetHudRect(HudWidth, HudHeight, Preview);
 	if(View.w <= 0.0f || View.h <= 0.0f)
 		return;
-	const float Scale = View.h / 35.0f;
+	const auto Layout = HudLayout::Get(HudLayout::MODULE_VOTES, HudWidth, HudHeight);
+	const float Scale = std::clamp(Layout.m_Scale / 100.0f, 0.25f, 3.0f);
 	const float ModuleAlpha = HudLayout::AlphaFactor(HudLayout::MODULE_VOTES);
 	const int Corners = HudLayout::BackgroundCorners(IGraphics::CORNER_ALL, View.x, View.y, View.w, View.h, HudWidth, HudHeight);
-	GameClient()->m_Voting.RenderBackground(View, Corners, 3.0f * Scale, ModuleAlpha, Preview); // bestclient
+	if(GameClient()->m_Voting.HasMapPreviewBanner(Preview))
+	{
+		const float Rounding = 3.5f * Scale;
+		CUIRect Frame = View;
+		Frame.Margin(-0.5f * Scale, &Frame);
+		Frame.Draw(ColorRGBA(0.0f, 0.0f, 0.0f, 0.28f * ModuleAlpha), Corners, Rounding + 0.5f * Scale);
+
+		CUIRect BannerRect;
+		View.HSplitTop(40.0f * Scale, &BannerRect, &View);
+		GameClient()->m_Voting.RenderMapPreviewBanner(BannerRect, Corners & IGraphics::CORNER_T, Rounding, Scale, ModuleAlpha);
+		View.Draw(ColorRGBA(0.06f, 0.07f, 0.10f, 0.88f * ModuleAlpha), Corners & IGraphics::CORNER_B, Rounding);
+	}
+	else
+	{
+		GameClient()->m_Voting.RenderBackground(View, Corners, 3.0f * Scale, ModuleAlpha, Preview); // bestclient
+	}
 	View.Margin(3.0f * Scale, &View);
 
 	SLabelProperties Props;

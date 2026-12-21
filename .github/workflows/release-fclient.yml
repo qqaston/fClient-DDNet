@@ -32,7 +32,7 @@ jobs:
           elif [[ "${{ github.ref }}" == refs/tags/* ]]; then
             TAG="${GITHUB_REF#refs/tags/}"
           else
-            TAG="v3.1.1-fclient.$(date +%Y%m%d%H%M)"
+            TAG="v3.2.0-fclient.$(date +%Y%m%d%H%M)"
           fi
           echo "TAG=${TAG}" >> "$GITHUB_OUTPUT"
           echo "VERSION=${TAG#v}" >> "$GITHUB_OUTPUT"
@@ -43,6 +43,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Ensure Rust toolchain >= 1.85
+        run: |
+          rustup default stable
+          rustup update stable
+          rustc --version
+
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
 
@@ -50,7 +56,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            cmake ninja-build g++ python3 cargo rustc pkg-config \
+            cmake ninja-build g++ python3 pkg-config \
             libsdl2-dev libfreetype-dev libcurl4-openssl-dev libsqlite3-dev \
             libglew-dev zlib1g-dev libpng-dev libwavpack-dev libopusfile-dev \
             libvulkan-dev glslang-tools spirv-tools libnotify-dev \
@@ -82,6 +88,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+
+      - name: Ensure Rust toolchain >= 1.85
+        shell: bash
+        run: |
+          rustup default stable
+          rustup update stable
+          rustc --version
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
@@ -130,7 +143,15 @@ jobs:
           tag_name: ${{ needs.resolve-tag.outputs.tag }}
           name: fClient ${{ needs.resolve-tag.outputs.tag }}
           body: |
-            Build automático de **fClient** (basado en BestClient / DDNet) para Linux y Windows.
+            Build automático de **fClient** ${{ needs.resolve-tag.outputs.tag }} (basado en BestClient 3.2 / DDNet) para Linux y Windows.
+
+            ### Novedades principales
+            - Actualización e integración de **BestClient 3.2** (voz encriptada con QUIC, mejoras de seguridad y rendimiento en carga de mapas, Training Hub, Fast Practice y skins client-side).
+            - **Ventana de votación rediseñada**: banner nítido con vista previa del mapa al 100% de brillo separado del panel de votos (HUD normal y Mini Vote HUD).
+            - **Previews de mapas en menús sin congelamientos**: carga asíncrona en hilo worker, índice en memoria de `downloadedmaps/`, subida GPU incremental, debounce y caché LRU de 8 slots.
+            - **Fix en descarga de previews**: soporte de subdirectorios en `IsSafeCachePath` y descarga oficial desde `https://ddnet.org/mappreview/`.
+            - **Mini ventanas laterales** en el menú Juego: *Saves* (izquierda) y *Mapas Recientes* (derecha).
+            - **Chat Media endurecido (4 capas)**: Click-to-Load por defecto, HTTPS estricto, bloqueo anti-SSRF / DNS rebinding, redirects manuales validados, validación de `Content-Type` / magic bytes y sandboxing de decodificadores.
           files: |
             artifacts/fclient-linux-x86_64/fclient-linux-x86_64.tar.xz
             artifacts/fclient-windows-x86_64/fclient-windows-x86_64.zip

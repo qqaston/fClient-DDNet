@@ -42,6 +42,8 @@ class CVoting : public CComponent
 	// bestclient
 	CVoteMapPreview m_VoteMapPreview;
 	void RenderBackground(const CUIRect &Rect, int Corners, float Rounding, float ModuleAlpha, bool Preview);
+	bool HasMapPreviewBanner(bool ForcePreview = false) const;
+	void RenderMapPreviewBanner(const CUIRect &BannerRect, int Corners, float Rounding, float Scale, float ModuleAlpha) const;
 	// bestclient
 
 public:

@@ -49,6 +49,10 @@ struct SMediaDecodeLimits
 	size_t m_MaxTotalBytes = 64ull * 1024ull * 1024ull;
 	int m_MaxAnimationDurationMs = 0;
 	bool m_DecodeAllFrames = false;
+	bool m_StrictUntrusted = false;
+	int m_MaxSourceDimension = 2048;
+	int m_MaxPackets = 2000;
+	int m_MaxDecodeMs = 3000;
 	const IJob *m_pJob = nullptr;
 };
 

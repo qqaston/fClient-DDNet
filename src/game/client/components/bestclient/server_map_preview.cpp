@@ -27,6 +27,7 @@
 #include <game/mapitems.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <string>
 #include <string_view>
@@ -44,7 +45,9 @@ namespace
 	constexpr float HEIGHT_MIN = 72.0f;
 	constexpr float HEIGHT_MAX = 420.0f;
 	constexpr float RESIZE_GRIP = 16.0f;
-	constexpr int MAX_CACHED_MAPS = 4;
+	constexpr float PREVIEW_DEBOUNCE_SECONDS = 0.16f;
+	constexpr int64_t PREVIEW_UPLOAD_BUDGET_US = 2500;
+	constexpr int MAX_CACHED_MAPS = 8;
 	constexpr int64_t MAX_MAP_BYTES = 64ll * 1024 * 1024;
 	constexpr int64_t MAX_MAPINFO_BYTES = 8ll * 1024 * 1024;
 	constexpr int MAX_MAPINFO_ENTRIES = 50000;
@@ -243,7 +246,7 @@ namespace
 		bool m_Found = false;
 	};
 
-	int FindDownloadedMapCallback(const char *pName, int IsDir, int DirType, void *pUser)
+	[[maybe_unused]] int FindDownloadedMapCallback(const char *pName, int IsDir, int DirType, void *pUser)
 	{
 		auto *pCtx = static_cast<SFindDownloadedMapCtx *>(pUser);
 		if(pCtx->m_Found || IsDir || !pName || !str_endswith_nocase(pName, ".map"))
@@ -264,7 +267,303 @@ namespace
 		}
 		return 0;
 	}
+
+	vec2 ComputeInitialCameraForMap(IMap *pMap, CLayers *pLayers, float &OutMapWidth, float &OutMapHeight)
+	{
+		OutMapWidth = 0.0f;
+		OutMapHeight = 0.0f;
+		CMapItemLayerTilemap *pGame = pLayers ? pLayers->GameLayer() : nullptr;
+		if(pGame == nullptr)
+			return vec2(0.0f, 0.0f);
+
+		OutMapWidth = pGame->m_Width * 32.0f;
+		OutMapHeight = pGame->m_Height * 32.0f;
+		vec2 Camera(OutMapWidth * 0.5f, OutMapHeight * 0.5f);
+		if(pMap == nullptr || pGame->m_Width <= 0 || pGame->m_Height <= 0 || pGame->m_Data < 0)
+			return Camera;
+
+		const CTile *pTiles = static_cast<const CTile *>(pMap->GetData(pGame->m_Data));
+		const int DataSize = pMap->GetDataSize(pGame->m_Data);
+		const size_t Need = (size_t)pGame->m_Width * pGame->m_Height * sizeof(CTile);
+		if(pTiles == nullptr || DataSize < 0 || (size_t)DataSize < Need)
+		{
+			pMap->UnloadData(pGame->m_Data);
+			return Camera;
+		}
+
+		std::vector<std::pair<int, int>> Spawns;
+		std::vector<std::pair<int, int>> TeamSpawns;
+		int MinX = pGame->m_Width;
+		int MinY = pGame->m_Height;
+		int MaxX = -1;
+		int MaxY = -1;
+		for(int y = 0; y < pGame->m_Height; ++y)
+		{
+			for(int x = 0; x < pGame->m_Width; ++x)
+			{
+				const CTile &Tile = pTiles[(size_t)y * pGame->m_Width + x];
+				if(Tile.m_Index >= ENTITY_OFFSET)
+				{
+					const int Entity = Tile.m_Index - ENTITY_OFFSET;
+					if(Entity == ENTITY_SPAWN)
+						Spawns.emplace_back(x, y);
+					else if(Entity == ENTITY_SPAWN_RED || Entity == ENTITY_SPAWN_BLUE)
+						TeamSpawns.emplace_back(x, y);
+				}
+				if(Tile.m_Index != 0)
+				{
+					MinX = std::min(MinX, x);
+					MinY = std::min(MinY, y);
+					MaxX = std::max(MaxX, x);
+					MaxY = std::max(MaxY, y);
+				}
+			}
+		}
+		pMap->UnloadData(pGame->m_Data);
+
+		const std::vector<std::pair<int, int>> &PickFrom = !Spawns.empty() ? Spawns : TeamSpawns;
+		if(!PickFrom.empty())
+		{
+			const std::pair<int, int> Spawn = PickFrom[secure_rand_below((int)PickFrom.size())];
+			Camera = vec2(Spawn.first * 32.0f + 16.0f, Spawn.second * 32.0f + 16.0f);
+		}
+		else if(MaxX >= MinX && MaxY >= MinY)
+		{
+			Camera = vec2((MinX + MaxX + 1) * 16.0f, (MinY + MaxY + 1) * 16.0f);
+		}
+		return Camera;
+	}
+
+	std::string ExtractLowerPrefixKey(const char *pFilename, bool StripHashSuffix)
+	{
+		if(!pFilename || !str_endswith_nocase(pFilename, ".map"))
+			return {};
+		const int Len = str_length(pFilename);
+		if(Len <= 4)
+			return {};
+		std::string Base(pFilename, Len - 4);
+		if(StripHashSuffix)
+		{
+			// downloadedmaps entries look like "<mapname>_<64-char-sha256>.map" or "<mapname>_<8-char-crc>.map"
+			const size_t Underscore = Base.rfind('_');
+			if(Underscore != std::string::npos)
+			{
+				const size_t SuffixLen = Base.size() - Underscore - 1;
+				if(SuffixLen == 8 || SuffixLen == 64)
+				{
+					bool AllHex = true;
+					for(size_t i = Underscore + 1; i < Base.size(); ++i)
+					{
+						const unsigned char c = static_cast<unsigned char>(Base[i]);
+						if(!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')))
+						{
+							AllHex = false;
+							break;
+						}
+					}
+					if(AllHex)
+						Base.resize(Underscore);
+				}
+			}
+		}
+		char aLower[MAX_MAP_LENGTH];
+		str_utf8_tolower(Base.c_str(), aLower, sizeof(aLower));
+		return aLower;
+	}
 }
+
+struct SDownloadedMapsIndex
+{
+	std::unordered_map<std::string, std::string> m_ByLowerName;
+	bool m_Ready = false;
+};
+
+struct SAsyncUploadState
+{
+	CMapImages::SPreparedMapImages m_Prepared;
+	int m_NextIndex = 0;
+	vec2 m_InitialCamera{};
+	float m_MapWidth = 0.0f;
+	float m_MapHeight = 0.0f;
+};
+
+class CDownloadedMapsIndexJob : public IJob
+{
+	IStorage *m_pStorage;
+	const char *m_pFolder;
+	bool m_StripHashSuffix;
+
+	struct SScanCtx
+	{
+		CDownloadedMapsIndexJob *m_pSelf;
+		std::unordered_map<std::string, std::string> *m_pOut;
+		const char *m_pFolder;
+		bool m_StripHash;
+	};
+
+	static int ScanCallback(const char *pName, int IsDir, int DirType, void *pUser)
+	{
+		auto *pCtx = static_cast<SScanCtx *>(pUser);
+		if(pCtx->m_pSelf->m_AbortFlag.load(std::memory_order_relaxed))
+			return 1;
+		if(IsDir || !pName || !str_endswith_nocase(pName, ".map"))
+			return 0;
+		std::string Key = ExtractLowerPrefixKey(pName, pCtx->m_StripHash);
+		if(Key.empty())
+			return 0;
+		if(pCtx->m_pOut->find(Key) == pCtx->m_pOut->end())
+		{
+			char aRel[IO_MAX_PATH_LENGTH];
+			str_format(aRel, sizeof(aRel), "%s/%s", pCtx->m_pFolder, pName);
+			pCtx->m_pOut->emplace(std::move(Key), aRel);
+		}
+		return 0;
+	}
+
+	void Run() override
+	{
+		if(!m_pStorage || m_AbortFlag.load(std::memory_order_relaxed))
+			return;
+		{
+			SScanCtx Ctx{this, &m_Entries, "downloadedmaps/previews", false};
+			m_pStorage->ListDirectory(IStorage::TYPE_SAVE, "downloadedmaps/previews", ScanCallback, &Ctx);
+		}
+		if(m_AbortFlag.load(std::memory_order_relaxed))
+			return;
+		{
+			SScanCtx Ctx{this, &m_Entries, m_pFolder, m_StripHashSuffix};
+			m_pStorage->ListDirectory(IStorage::TYPE_SAVE, m_pFolder, ScanCallback, &Ctx);
+		}
+	}
+
+public:
+	std::atomic<bool> m_AbortFlag{false};
+	std::unordered_map<std::string, std::string> m_Entries;
+
+	explicit CDownloadedMapsIndexJob(IStorage *pStorage) :
+		m_pStorage(pStorage),
+		m_pFolder("downloadedmaps"),
+		m_StripHashSuffix(true)
+	{
+		Abortable(true);
+	}
+
+	void RequestAbort()
+	{
+		m_AbortFlag.store(true, std::memory_order_relaxed);
+		Abort();
+	}
+};
+
+class CMapPreviewLoadJob : public IJob
+{
+	std::string m_MapName;
+	std::string m_MapPath;
+	int m_StorageType;
+	IStorage *m_pStorage;
+	IGraphics *m_pGraphics;
+	bool m_IsSixup;
+	int m_TextureLoadFlags;
+	bool m_HasTextureArrays;
+	bool m_ComputeSpawnCamera;
+
+	void Run() override
+	{
+		if(m_AbortFlag.load(std::memory_order_relaxed) || !m_pStorage || !m_pGraphics)
+			return;
+
+		m_pMap = CreateMap();
+		if(!m_pMap || !m_pMap->Load(m_MapName.c_str(), m_pStorage, m_MapPath.c_str(), m_StorageType))
+		{
+			m_pMap.reset();
+			return;
+		}
+		if(m_AbortFlag.load(std::memory_order_relaxed))
+		{
+			m_pMap->Unload();
+			m_pMap.reset();
+			return;
+		}
+
+		m_pLayers = std::make_unique<CLayers>();
+		m_pLayers->Init(m_pMap.get(), false, true);
+		if(m_AbortFlag.load(std::memory_order_relaxed))
+		{
+			m_pLayers->Unload();
+			m_pLayers.reset();
+			m_pMap->Unload();
+			m_pMap.reset();
+			return;
+		}
+
+		m_InitialCamera = ComputeInitialCameraForMap(m_pMap.get(), m_pLayers.get(), m_MapWidth, m_MapHeight);
+		if(!m_ComputeSpawnCamera)
+			m_InitialCamera = vec2(m_MapWidth * 0.5f, m_MapHeight * 0.5f);
+
+		if(m_AbortFlag.load(std::memory_order_relaxed))
+		{
+			m_pLayers->Unload();
+			m_pLayers.reset();
+			m_pMap->Unload();
+			m_pMap.reset();
+			return;
+		}
+
+		CMapImages::PrepareImagesCpu(m_pGraphics, m_pStorage, m_pLayers.get(), m_pMap.get(), m_IsSixup, m_TextureLoadFlags, m_HasTextureArrays, m_PreparedImages, &m_AbortFlag);
+		if(m_AbortFlag.load(std::memory_order_relaxed))
+		{
+			m_PreparedImages.Free();
+			m_pLayers->Unload();
+			m_pLayers.reset();
+			m_pMap->Unload();
+			m_pMap.reset();
+			return;
+		}
+
+		m_Success = true;
+	}
+
+public:
+	std::atomic<bool> m_AbortFlag{false};
+	std::unique_ptr<IMap> m_pMap;
+	std::unique_ptr<CLayers> m_pLayers;
+	CMapImages::SPreparedMapImages m_PreparedImages;
+	vec2 m_InitialCamera{};
+	float m_MapWidth = 0.0f;
+	float m_MapHeight = 0.0f;
+	bool m_Success = false;
+
+	CMapPreviewLoadJob(const char *pMapName, const char *pMapPath, int StorageType, IStorage *pStorage, IGraphics *pGraphics, bool IsSixup, int TextureLoadFlags, bool HasTextureArrays, bool ComputeSpawnCamera) :
+		m_MapName(pMapName ? pMapName : ""),
+		m_MapPath(pMapPath ? pMapPath : ""),
+		m_StorageType(StorageType),
+		m_pStorage(pStorage),
+		m_pGraphics(pGraphics),
+		m_IsSixup(IsSixup),
+		m_TextureLoadFlags(TextureLoadFlags),
+		m_HasTextureArrays(HasTextureArrays),
+		m_ComputeSpawnCamera(ComputeSpawnCamera)
+	{
+		Abortable(true);
+	}
+
+	~CMapPreviewLoadJob() override
+	{
+		m_PreparedImages.Free();
+		if(m_pLayers)
+			m_pLayers->Unload();
+		m_pLayers.reset();
+		if(m_pMap)
+			m_pMap->Unload();
+		m_pMap.reset();
+	}
+
+	void RequestAbort()
+	{
+		m_AbortFlag.store(true, std::memory_order_relaxed);
+		Abort();
+	}
+};
 
 struct SPreviewSlot
 {
@@ -412,11 +711,19 @@ void CServerMapPreview::OnInterfacesInit(CGameClient *pClient)
 	CComponentInterfaces::OnInterfacesInit(pClient);
 	m_pMapDatabase = std::make_unique<SMapDatabase>();
 	m_pCache = std::make_unique<SPreviewCache>();
+	m_pDownloadedIndex = std::make_unique<SDownloadedMapsIndex>();
 }
 
 void CServerMapPreview::Shutdown()
 {
 	AbortDownload();
+	AbortAsyncLoad();
+	if(m_pIndexJob)
+	{
+		m_pIndexJob->RequestAbort();
+		m_pIndexJob.reset();
+	}
+	m_pDownloadedIndex.reset();
 	if(m_pMapInfoRequest)
 	{
 		m_pMapInfoRequest->Abort();
@@ -560,6 +867,10 @@ void CServerMapPreview::Tick()
 
 	EnsureMapDatabase(true);
 	PollMapDatabase();
+	EnsureDownloadedMapsIndex();
+	PollDownloadedMapsIndex();
+	PollDownload();
+	PollAsyncLoad();
 }
 
 float CServerMapPreview::RowHeight() const
@@ -579,12 +890,16 @@ void CServerMapPreview::Clear()
 	m_SettledFrame = false;
 	m_LoadArmed = false;
 	m_PendingDownloadAt = -1.0f;
+	m_PendingHasLocal = false;
+	m_TriedNameFallback = false;
+	m_aPendingLocalPath[0] = '\0';
 	m_aPendingDownloadKey[0] = '\0';
 	m_aPendingDownloadMap[0] = '\0';
-	if(m_State == EState::EMPTY && m_pDownload == nullptr && m_pSlot == nullptr)
+	if(m_State == EState::EMPTY && m_pDownload == nullptr && m_pLoadJob == nullptr && m_pUploadState == nullptr && m_pSlot == nullptr)
 		return;
 
 	AbortDownload();
+	AbortAsyncLoad();
 	ParkSlot();
 	m_State = EState::EMPTY;
 	m_aKey[0] = '\0';
@@ -699,6 +1014,145 @@ void CServerMapPreview::AbortDownload()
 	m_DownloadIsPreviewFile = false;
 }
 
+void CServerMapPreview::AbortAsyncLoad()
+{
+	if(m_pLoadJob)
+	{
+		m_pLoadJob->RequestAbort();
+		m_pLoadJob.reset();
+	}
+	if(m_pUploadState)
+	{
+		m_pUploadState->m_Prepared.Free();
+		m_pUploadState.reset();
+		UnloadMap();
+	}
+}
+
+void CServerMapPreview::EnsureDownloadedMapsIndex()
+{
+	if(m_DownloadedIndexStarted || !m_pDownloadedIndex || !Engine() || !Storage())
+		return;
+	m_DownloadedIndexStarted = true;
+	m_pIndexJob = std::make_shared<CDownloadedMapsIndexJob>(Storage());
+	Engine()->AddJob(m_pIndexJob);
+}
+
+void CServerMapPreview::PollDownloadedMapsIndex()
+{
+	if(!m_pIndexJob || !m_pIndexJob->Done() || !m_pDownloadedIndex)
+		return;
+	if(m_pIndexJob->State() == IJob::STATE_DONE && !m_pIndexJob->m_AbortFlag.load(std::memory_order_relaxed))
+	{
+		for(auto &Entry : m_pIndexJob->m_Entries)
+			m_pDownloadedIndex->m_ByLowerName.emplace(Entry.first, std::move(Entry.second));
+		m_pDownloadedIndex->m_Ready = true;
+	}
+	m_pIndexJob.reset();
+}
+
+void CServerMapPreview::IndexDownloadedMap(const char *pMapName, const char *pRelPath)
+{
+	if(!m_pDownloadedIndex || !pMapName || pMapName[0] == '\0' || !pRelPath || pRelPath[0] == '\0')
+		return;
+	char aLower[MAX_MAP_LENGTH];
+	str_utf8_tolower(pMapName, aLower, sizeof(aLower));
+	m_pDownloadedIndex->m_ByLowerName[aLower] = pRelPath;
+}
+
+void CServerMapPreview::StartAsyncLoad(const char *pMapName, const char *pMapPath, int StorageType)
+{
+	AbortAsyncLoad();
+	ParkSlot();
+	if(!Engine() || !Storage() || !Graphics() || !pMapName || !pMapPath || pMapPath[0] == '\0')
+	{
+		m_State = EState::FAILED;
+		return;
+	}
+
+	m_pLoadJob = std::make_shared<CMapPreviewLoadJob>(
+		pMapName,
+		pMapPath,
+		StorageType,
+		Storage(),
+		Graphics(),
+		Client()->IsSixup(),
+		Graphics()->TextureLoadFlags(),
+		Graphics()->HasTextureArraysSupport(),
+		m_aKey[0] != '\0');
+	Engine()->AddJob(m_pLoadJob);
+	m_State = EState::LOADING_CPU;
+}
+
+void CServerMapPreview::PollAsyncLoad()
+{
+	if(m_State == EState::LOADING_CPU)
+	{
+		if(!m_pLoadJob || !m_pLoadJob->Done())
+			return;
+
+		std::shared_ptr<CMapPreviewLoadJob> pJob = std::move(m_pLoadJob);
+		if(!pJob->m_Success || pJob->State() != IJob::STATE_DONE || !pJob->m_pMap || !pJob->m_pLayers)
+		{
+			m_State = EState::FAILED;
+			return;
+		}
+
+		m_pSlot = std::make_unique<SPreviewSlot>();
+		m_pSlot->m_Images.OnInterfacesInit(GameClient());
+		m_pSlot->m_Images.SetTextureScale(g_Config.m_ClTextEntitiesSize);
+		str_copy(m_pSlot->m_aKey, m_aKey);
+		str_copy(m_pSlot->m_aMapName, m_aMapName);
+		str_copy(m_pSlot->m_aMapPath, m_aMapPath);
+		m_pSlot->m_pMap = std::move(pJob->m_pMap);
+		m_pSlot->m_pLayers = std::move(pJob->m_pLayers);
+
+		m_pUploadState = std::make_unique<SAsyncUploadState>();
+		m_pUploadState->m_Prepared = std::move(pJob->m_PreparedImages);
+		m_pUploadState->m_NextIndex = 0;
+		m_pUploadState->m_InitialCamera = pJob->m_InitialCamera;
+		m_pUploadState->m_MapWidth = pJob->m_MapWidth;
+		m_pUploadState->m_MapHeight = pJob->m_MapHeight;
+
+		m_pSlot->m_Images.BeginPreparedUpload(m_pUploadState->m_Prepared.m_Count);
+		m_State = EState::UPLOADING_GPU;
+	}
+
+	if(m_State == EState::UPLOADING_GPU)
+	{
+		if(!m_pSlot || !m_pUploadState)
+		{
+			AbortAsyncLoad();
+			m_State = EState::FAILED;
+			return;
+		}
+
+		const bool Done = m_pSlot->m_Images.UploadPreparedStep(
+			m_pUploadState->m_Prepared,
+			m_pUploadState->m_NextIndex,
+			PREVIEW_UPLOAD_BUDGET_US);
+		if(!Done)
+			return;
+
+		m_MapWidth = m_pUploadState->m_MapWidth;
+		m_MapHeight = m_pUploadState->m_MapHeight;
+		m_Camera = m_pUploadState->m_InitialCamera;
+		m_Zoom = ZOOM_MAX;
+		m_pUploadState->m_Prepared.Free();
+		m_pUploadState.reset();
+
+		m_pSlot->m_pEnvelope = std::make_unique<CEnvelopeState>(m_pSlot->m_pMap.get(), false);
+		m_pSlot->m_pEnvelope->OnInterfacesInit(GameClient());
+		m_pSlot->m_Renderer.OnInit(Graphics(), TextRender(), GameClient()->RenderMap());
+		m_pSlot->m_Renderer.Load(ERenderType::RENDERTYPE_FULL_DESIGN, m_pSlot->m_pLayers.get(), &m_pSlot->m_Images, m_pSlot->m_pEnvelope.get(), std::nullopt);
+		m_pSlot->m_Camera = m_Camera;
+		m_pSlot->m_Zoom = m_Zoom;
+		m_pSlot->m_MapWidth = m_MapWidth;
+		m_pSlot->m_MapHeight = m_MapHeight;
+		m_State = EState::READY;
+	}
+}
+
 void CServerMapPreview::FormatKey(char *pKey, int KeySize, const CServerInfo *pInfo)
 {
 	if(pInfo->m_HasMapSha256)
@@ -767,6 +1221,7 @@ bool CServerMapPreview::StartDownload(const CServerInfo *pInfo)
 
 	char aSha256[SHA256_MAXSTRSIZE];
 	sha256_str(pInfo->m_MapSha256, aSha256, sizeof(aSha256));
+	Storage()->CreateFolder("downloadedmaps", IStorage::TYPE_SAVE);
 	str_format(m_aMapPath, sizeof(m_aMapPath), "downloadedmaps/%s_%s.map", pInfo->m_aMap, aSha256);
 
 	if(!BestClient::IsSafeCachePath(Storage(), IStorage::TYPE_SAVE, m_aMapPath, true))
@@ -815,9 +1270,26 @@ bool CServerMapPreview::FindLocalMapByName(const char *pMapName)
 		if(Storage()->FileExists(m_aMapPath, IStorage::TYPE_SAVE))
 			return true;
 
-		SFindDownloadedMapCtx Ctx{pCandidate, aSanitized, m_aMapPath, static_cast<int>(sizeof(m_aMapPath)), false};
-		Storage()->ListDirectory(IStorage::TYPE_SAVE, "downloadedmaps", FindDownloadedMapCallback, &Ctx);
-		return Ctx.m_Found;
+		if(m_pDownloadedIndex)
+		{
+			char aLowerRaw[MAX_MAP_LENGTH];
+			str_utf8_tolower(pCandidate, aLowerRaw, sizeof(aLowerRaw));
+			auto It = m_pDownloadedIndex->m_ByLowerName.find(aLowerRaw);
+			if(It != m_pDownloadedIndex->m_ByLowerName.end())
+			{
+				str_copy(m_aMapPath, It->second.c_str(), sizeof(m_aMapPath));
+				return true;
+			}
+			char aLowerSan[MAX_MAP_LENGTH];
+			str_utf8_tolower(aSanitized, aLowerSan, sizeof(aLowerSan));
+			It = m_pDownloadedIndex->m_ByLowerName.find(aLowerSan);
+			if(It != m_pDownloadedIndex->m_ByLowerName.end())
+			{
+				str_copy(m_aMapPath, It->second.c_str(), sizeof(m_aMapPath));
+				return true;
+			}
+		}
+		return false;
 	};
 
 	if(str_comp(pCanonical, pMapName) != 0 && CheckName(pCanonical))
@@ -828,8 +1300,6 @@ bool CServerMapPreview::FindLocalMapByName(const char *pMapName)
 bool CServerMapPreview::StartDownloadByName(const char *pMapName)
 {
 	if(!IsSafeMapName(pMapName))
-		return false;
-	if(str_has_cc(g_Config.m_ClMapDownloadUrl) || !str_startswith(g_Config.m_ClMapDownloadUrl, "https://"))
 		return false;
 
 	const char *pDownloadName = pMapName;
@@ -847,24 +1317,17 @@ bool CServerMapPreview::StartDownloadByName(const char *pMapName)
 	char aEscaped[256];
 	EscapeUrl(aEscaped, aFilename);
 
-	char aBase[128];
-	str_copy(aBase, g_Config.m_ClMapDownloadUrl);
-	int Length = str_length(aBase);
-	while(Length > 0 && aBase[Length - 1] == '/')
-	{
-		aBase[Length - 1] = '\0';
-		--Length;
-	}
+	// DDNet's official unhashed .map endpoint (used by https://ddnet.org/mappreview/)
+	static constexpr const char *MAPPREVIEW_BASE_URL = "https://ddnet.org/mappreview";
 	char aUrl[512];
-	if(Length + 1 + str_length(aEscaped) >= (int)sizeof(aUrl))
-		return false;
-	str_format(aUrl, sizeof(aUrl), "%s/%s", aBase, aEscaped);
+	str_format(aUrl, sizeof(aUrl), "%s/%s", MAPPREVIEW_BASE_URL, aEscaped);
 	if(str_startswith(aUrl, "https://") == nullptr)
 		return false;
 
 	char aSanitized[MAX_MAP_LENGTH];
 	str_copy(aSanitized, pDownloadName, sizeof(aSanitized));
 	str_sanitize_filename(aSanitized);
+	Storage()->CreateFolder("downloadedmaps", IStorage::TYPE_SAVE);
 	Storage()->CreateFolder("downloadedmaps/previews", IStorage::TYPE_SAVE);
 	str_format(m_aMapPath, sizeof(m_aMapPath), "downloadedmaps/previews/%s.map", aSanitized);
 
@@ -1033,12 +1496,24 @@ void CServerMapPreview::PollDownload()
 	const bool IsPreviewFile = m_DownloadIsPreviewFile;
 	m_DownloadIsPreviewFile = false;
 	m_pDownload.reset();
-	if(Ok && LoadMap(IStorage::TYPE_SAVE))
-		m_State = EState::READY;
+	if(Ok)
+	{
+		IndexDownloadedMap(m_aMapName, m_aMapPath);
+		StartAsyncLoad(m_aMapName, m_aMapPath, IStorage::TYPE_SAVE);
+	}
 	else
 	{
 		if(IsPreviewFile && m_aMapPath[0] != '\0')
 			Storage()->RemoveFile(m_aMapPath, IStorage::TYPE_SAVE);
+		if(!IsPreviewFile && !m_TriedNameFallback && m_aMapName[0] != '\0')
+		{
+			m_TriedNameFallback = true;
+			if(StartDownloadByName(m_aMapName))
+			{
+				m_State = EState::DOWNLOADING;
+				return;
+			}
+		}
 		m_State = EState::FAILED;
 	}
 }
@@ -1056,6 +1531,7 @@ void CServerMapPreview::MarkUnavailable(const CServerInfo *pInfo)
 		return;
 
 	AbortDownload();
+	AbortAsyncLoad();
 	ParkSlot();
 	str_copy(m_aKey, aKey);
 	str_copy(m_aMapName, pInfo->m_aMap);
@@ -1066,6 +1542,9 @@ void CServerMapPreview::MarkUnavailable(const CServerInfo *pInfo)
 void CServerMapPreview::SetServer(const CServerInfo *pInfo)
 {
 	m_PendingDownloadAt = -1.0f;
+	m_PendingHasLocal = false;
+	m_TriedNameFallback = false;
+	m_aPendingLocalPath[0] = '\0';
 	m_aPendingDownloadKey[0] = '\0';
 	m_aPendingDownloadMap[0] = '\0';
 
@@ -1075,19 +1554,25 @@ void CServerMapPreview::SetServer(const CServerInfo *pInfo)
 		return;
 	}
 
+	PollAsyncLoad();
+
 	char aKey[sizeof(m_aKey)];
 	FormatKey(aKey, sizeof(aKey), pInfo);
-	if(str_comp(aKey, m_aKey) == 0 && m_State == EState::DOWNLOADING)
+	if(str_comp(aKey, m_aKey) == 0)
 	{
-		PollDownload();
-		return;
+		if(m_State == EState::DOWNLOADING)
+		{
+			PollDownload();
+			return;
+		}
+		if(m_State == EState::LOADING_CPU || m_State == EState::UPLOADING_GPU || m_State == EState::READY || m_State == EState::FAILED)
+			return;
 	}
-	if(str_comp(aKey, m_aKey) == 0 && (m_State == EState::READY || m_State == EState::FAILED))
-		return;
 	if(TakeCached(aKey))
 		return;
 
 	AbortDownload();
+	AbortAsyncLoad();
 	ParkSlot();
 	str_copy(m_aKey, aKey);
 	str_copy(m_aMapName, pInfo->m_aMap);
@@ -1096,7 +1581,7 @@ void CServerMapPreview::SetServer(const CServerInfo *pInfo)
 	const int StorageType = FindLocalMap(pInfo);
 	if(StorageType >= 0)
 	{
-		m_State = LoadMap(StorageType) ? EState::READY : EState::FAILED;
+		StartAsyncLoad(m_aMapName, m_aMapPath, StorageType);
 		return;
 	}
 	if(pInfo->m_HasMapSha256 && StartDownload(pInfo))
@@ -1111,6 +1596,10 @@ void CServerMapPreview::SetServer(const CServerInfo *pInfo)
 void CServerMapPreview::SetMapByName(const char *pMapName)
 {
 	TickCatalog();
+	EnsureDownloadedMapsIndex();
+	PollDownloadedMapsIndex();
+	PollAsyncLoad();
+
 	m_Expanded = false;
 	m_Expand = 0.0f;
 	m_OpenAt = -1.0f;
@@ -1120,35 +1609,47 @@ void CServerMapPreview::SetMapByName(const char *pMapName)
 	if(pMapName == nullptr || pMapName[0] == '\0')
 	{
 		AbortDownload();
+		AbortAsyncLoad();
 		ParkSlot();
 		m_State = EState::EMPTY;
 		m_aKey[0] = '\0';
 		m_aMapName[0] = '\0';
 		m_aMapPath[0] = '\0';
 		m_PendingDownloadAt = -1.0f;
+		m_PendingHasLocal = false;
+		m_aPendingLocalPath[0] = '\0';
 		m_aPendingDownloadKey[0] = '\0';
 		m_aPendingDownloadMap[0] = '\0';
 		return;
 	}
 
+	const CServerInfo *pMatchedServer = nullptr;
 	if(ServerBrowser() != nullptr)
 	{
 		for(int i = 0; i < ServerBrowser()->NumServers(); ++i)
 		{
 			const CServerInfo *pInfo = ServerBrowser()->Get(i);
-			if(pInfo != nullptr && str_comp_nocase(pInfo->m_aMap, pMapName) == 0 && (pInfo->m_HasMapSha256 || pInfo->m_aMapUrl[0] != '\0'))
+			if(pInfo != nullptr && str_comp_nocase(pInfo->m_aMap, pMapName) == 0 && pInfo->m_HasMapSha256)
 			{
-				SetServer(pInfo);
-				return;
+				pMatchedServer = pInfo;
+				break;
 			}
 		}
 	}
 
-	char aLower[MAX_MAP_LENGTH];
-	str_utf8_tolower(pMapName, aLower, sizeof(aLower));
 	char aKey[sizeof(m_aKey)];
-	str_format(aKey, sizeof(aKey), "name\n%s", aLower);
+	if(pMatchedServer != nullptr)
+	{
+		FormatKey(aKey, sizeof(aKey), pMatchedServer);
+	}
+	else
+	{
+		char aLower[MAX_MAP_LENGTH];
+		str_utf8_tolower(pMapName, aLower, sizeof(aLower));
+		str_format(aKey, sizeof(aKey), "name\n%s", aLower);
+	}
 
+	// Instant LRU cache hit without debounce
 	if(str_comp(aKey, m_aKey) == 0)
 	{
 		if(m_State == EState::DOWNLOADING)
@@ -1156,25 +1657,67 @@ void CServerMapPreview::SetMapByName(const char *pMapName)
 			PollDownload();
 			return;
 		}
+		if(m_State == EState::LOADING_CPU || m_State == EState::UPLOADING_GPU || m_State == EState::READY || m_State == EState::FAILED)
+			return;
 		if(m_State == EState::EMPTY && m_PendingDownloadAt >= 0.0f && str_comp(m_aPendingDownloadKey, aKey) == 0)
 		{
-			if(Client()->GlobalTime() >= m_PendingDownloadAt)
+			// Wait for the initial background index of downloadedmaps/ before falling back to HTTP
+			if(Client()->GlobalTime() >= m_PendingDownloadAt && m_pIndexJob == nullptr)
 			{
 				m_PendingDownloadAt = -1.0f;
 				m_aPendingDownloadKey[0] = '\0';
-				if(StartDownloadByName(m_aPendingDownloadMap))
+
+				// Re-check local disk/index now that background indexing has completed
+				if(!m_PendingHasLocal)
+				{
+					if(pMatchedServer != nullptr)
+					{
+						const int StorageType = FindLocalMap(pMatchedServer);
+						if(StorageType >= 0)
+						{
+							m_PendingHasLocal = true;
+							m_PendingLocalStorageType = StorageType;
+							str_copy(m_aPendingLocalPath, m_aMapPath, sizeof(m_aPendingLocalPath));
+						}
+					}
+					if(!m_PendingHasLocal && FindLocalMapByName(m_aPendingDownloadMap))
+					{
+						m_PendingHasLocal = true;
+						m_PendingLocalStorageType = IStorage::TYPE_ALL;
+						str_copy(m_aPendingLocalPath, m_aMapPath, sizeof(m_aPendingLocalPath));
+					}
+				}
+
+				if(m_PendingHasLocal)
+				{
+					m_PendingHasLocal = false;
+					str_copy(m_aMapPath, m_aPendingLocalPath, sizeof(m_aMapPath));
+					m_aPendingLocalPath[0] = '\0';
+					StartAsyncLoad(m_aMapName, m_aMapPath, m_PendingLocalStorageType);
+				}
+				else if(pMatchedServer != nullptr && StartDownload(pMatchedServer))
+				{
+					m_TriedNameFallback = false;
 					m_State = EState::DOWNLOADING;
+				}
 				else
-					m_State = EState::FAILED;
+				{
+					m_TriedNameFallback = true;
+					if(StartDownloadByName(m_aPendingDownloadMap))
+						m_State = EState::DOWNLOADING;
+					else
+						m_State = EState::FAILED;
+				}
 				m_aPendingDownloadMap[0] = '\0';
 			}
 			return;
 		}
-		if(m_State == EState::READY || m_State == EState::FAILED)
-			return;
 	}
 
 	m_PendingDownloadAt = -1.0f;
+	m_PendingHasLocal = false;
+	m_TriedNameFallback = false;
+	m_aPendingLocalPath[0] = '\0';
 	m_aPendingDownloadKey[0] = '\0';
 	m_aPendingDownloadMap[0] = '\0';
 
@@ -1182,27 +1725,39 @@ void CServerMapPreview::SetMapByName(const char *pMapName)
 		return;
 
 	AbortDownload();
+	AbortAsyncLoad();
 	ParkSlot();
 	str_copy(m_aKey, aKey);
-	str_copy(m_aMapName, pMapName);
+	str_copy(m_aMapName, pMatchedServer ? pMatchedServer->m_aMap : pMapName);
 	m_Zoom = ZOOM_MAX;
 
-	if(FindLocalMapByName(pMapName))
+	if(pMatchedServer != nullptr)
 	{
-		m_State = LoadMap(IStorage::TYPE_ALL) ? EState::READY : EState::FAILED;
-		return;
+		const int StorageType = FindLocalMap(pMatchedServer);
+		if(StorageType >= 0)
+		{
+			m_PendingHasLocal = true;
+			m_PendingLocalStorageType = StorageType;
+			str_copy(m_aPendingLocalPath, m_aMapPath, sizeof(m_aPendingLocalPath));
+		}
 	}
-
-	if(!IsSafeMapName(pMapName))
+	else if(FindLocalMapByName(pMapName))
+	{
+		m_PendingHasLocal = true;
+		m_PendingLocalStorageType = IStorage::TYPE_ALL;
+		str_copy(m_aPendingLocalPath, m_aMapPath, sizeof(m_aPendingLocalPath));
+	}
+	else if(!IsSafeMapName(pMapName))
 	{
 		m_aMapPath[0] = '\0';
 		m_State = EState::FAILED;
 		return;
 	}
 
+	// Debounce BOTH local loads and remote downloads so rapid scrolling never stalls or spams requests
 	str_copy(m_aPendingDownloadKey, aKey);
 	str_copy(m_aPendingDownloadMap, pMapName);
-	m_PendingDownloadAt = Client()->GlobalTime() + 0.20f;
+	m_PendingDownloadAt = Client()->GlobalTime() + PREVIEW_DEBOUNCE_SECONDS;
 	m_aMapPath[0] = '\0';
 	m_State = EState::EMPTY;
 }
@@ -1212,6 +1767,8 @@ const char *CServerMapPreview::StatusText() const
 	switch(m_State)
 	{
 	case EState::DOWNLOADING:
+	case EState::LOADING_CPU:
+	case EState::UPLOADING_GPU:
 	case EState::EMPTY:
 		return Localize("Loading map");
 	case EState::FAILED:
@@ -1339,6 +1896,10 @@ void CServerMapPreview::RenderMap(const CUIRect &Rect)
 
 void CServerMapPreview::Render(CUIRect Rect, ColorRGBA FrameColor, bool AllowResize, bool ShowDifficulty)
 {
+	PollDownloadedMapsIndex();
+	PollDownload();
+	PollAsyncLoad();
+
 	if(Rect.h < 4.0f || Rect.w < 16.0f)
 		return;
 
@@ -1408,17 +1969,31 @@ void CServerMapPreview::Render(CUIRect Rect, ColorRGBA FrameColor, bool AllowRes
 	if(m_State != EState::READY)
 	{
 		const char *pStatus = StatusText();
+		const bool IsBusy = m_State != EState::FAILED;
 		const float FontSize = 14.0f;
+		const float SpinnerSpace = IsBusy ? 18.0f : 0.0f;
 		const float TextW = TextRender()->TextWidth(FontSize, pStatus, -1);
 		CUIRect Chip;
-		Chip.w = std::min(std::max(8.0f, PanRect.w - 8.0f), TextW + 16.0f);
+		Chip.w = std::min(std::max(8.0f, PanRect.w - 8.0f), TextW + 16.0f + SpinnerSpace);
 		Chip.h = std::min(std::max(8.0f, Map.h - 8.0f), FontSize + 8.0f);
 		Chip.x = PanRect.x + (PanRect.w - Chip.w) * 0.5f;
 		Chip.y = Map.y + (Map.h - Chip.h) * 0.5f;
 		Chip.Draw(ColorRGBA(0.93f, 0.93f, 0.94f, 1.0f), IGraphics::CORNER_ALL, Chip.h * 0.5f);
+
+		CUIRect LabelRect = Chip;
+		if(IsBusy && Chip.w > 28.0f)
+		{
+			CUIRect SpinnerRect;
+			LabelRect.VSplitLeft(Chip.h, &SpinnerRect, &LabelRect);
+			LabelRect.VSplitRight(4.0f, &LabelRect, nullptr);
+			SProgressSpinnerProperties SpinnerProps;
+			SpinnerProps.m_Progress = std::fmod(Client()->GlobalTime() * 1.15f, 1.0f);
+			SpinnerProps.m_Color = ColorRGBA(0.18f, 0.45f, 0.80f, 0.95f);
+			Ui()->RenderProgressSpinner(SpinnerRect.Center(), std::min(SpinnerRect.w, SpinnerRect.h) * 0.28f, SpinnerProps);
+		}
 		TextRender()->TextColor(ColorRGBA(0.08f, 0.08f, 0.09f, 1.0f));
 		TextRender()->TextOutlineColor(ColorRGBA(0.93f, 0.93f, 0.94f, 1.0f));
-		Ui()->DoLabel(&Chip, pStatus, FontSize, TEXTALIGN_MC);
+		Ui()->DoLabel(&LabelRect, pStatus, FontSize, TEXTALIGN_MC);
 		TextRender()->TextOutlineColor(TextRender()->DefaultTextOutlineColor());
 		TextRender()->TextColor(TextRender()->DefaultTextColor());
 	}

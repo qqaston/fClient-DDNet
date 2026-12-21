@@ -1,5 +1,6 @@
 /* Copyright © 2026 BestProject Team */
 #include "media_decoder.h"
+#include "chat_media_security.h"
 
 #include <base/bytes.h>
 #include <base/dbg.h>
@@ -190,7 +191,8 @@ namespace
 			m_pFormat->interrupt_callback = {Interrupt, this};
 			m_pFormat->max_streams = 8;
 			AVDictionary *pOptions = nullptr;
-			const bool OptionsOk = av_dict_set(&pOptions, "format_whitelist", pInput->name, 0) >= 0 &&
+			const bool OptionsOk = av_dict_set(&pOptions, "protocol_whitelist", "", 0) >= 0 &&
+					       av_dict_set(&pOptions, "format_whitelist", pInput->name, 0) >= 0 &&
 					       av_dict_set(&pOptions, "codec_whitelist", pDecoder->name, 0) >= 0 &&
 					       (Format.m_Codec != AV_CODEC_ID_GIF || av_dict_set(&pOptions, "ignore_loop", "1", 0) >= 0) &&
 					       (Format.m_Codec != AV_CODEC_ID_AV1 || av_dict_set(&pOptions, "enable_drefs", "0", 0) >= 0);
@@ -212,9 +214,10 @@ namespace
 			m_pCodec = avcodec_alloc_context3(pDecoder);
 			if(!m_pCodec || avcodec_parameters_to_context(m_pCodec, m_pStream->codecpar) < 0)
 				return false;
-			if((m_pCodec->width || m_pCodec->height) && !ValidSize(m_pCodec->width, m_pCodec->height))
+			const int EffectiveMaxDim = (m_Limits.m_StrictUntrusted && m_Limits.m_MaxSourceDimension > 0) ? std::min(MEDIA_MAX_DIMENSION, m_Limits.m_MaxSourceDimension) : MEDIA_MAX_DIMENSION;
+			if((m_pCodec->width || m_pCodec->height) && (m_pCodec->width <= 0 || m_pCodec->height <= 0 || m_pCodec->width > EffectiveMaxDim || m_pCodec->height > EffectiveMaxDim))
 				return false;
-			m_pCodec->max_pixels = MEDIA_MAX_DIMENSION * MEDIA_MAX_DIMENSION;
+			m_pCodec->max_pixels = (int64_t)EffectiveMaxDim * EffectiveMaxDim;
 			m_pCodec->thread_count = 1;
 			m_pCodec->err_recognition = AV_EF_EXPLODE;
 			m_pCodec->pkt_timebase = m_pStream->time_base;
@@ -636,8 +639,28 @@ namespace MediaDecoder
 
 		AVPacket *pPacket = Decoder.m_pPacket;
 		bool Success = true;
+		int PacketCount = 0;
+		const int64_t DecodeStartTick = time_get();
+		const int64_t Freq = time_freq();
 		while(!StopDecode && !Cancelled(Limits))
 		{
+			if(Limits.m_StrictUntrusted)
+			{
+				if(Limits.m_MaxPackets > 0 && ++PacketCount > Limits.m_MaxPackets)
+				{
+					Success = false;
+					break;
+				}
+				if(Limits.m_MaxDecodeMs > 0 && Freq > 0)
+				{
+					const int64_t ElapsedMs = ((time_get() - DecodeStartTick) * 1000) / Freq;
+					if(ElapsedMs > Limits.m_MaxDecodeMs)
+					{
+						Success = false;
+						break;
+					}
+				}
+			}
 			const int Result = av_read_frame(Decoder.m_pFormat, pPacket);
 			if(Result < 0)
 			{
@@ -699,6 +722,13 @@ namespace MediaDecoder
 
 		if(!ValidPngHeader(pData, DataSize))
 			return false;
+		if(Limits.m_StrictUntrusted)
+		{
+			const unsigned MaxSide = Limits.m_MaxSourceDimension > 0 ? (unsigned)Limits.m_MaxSourceDimension : ChatMediaSecurity::MAX_UNTRUSTED_DIMENSION;
+			const size_t MaxBytes = std::min(Limits.m_MaxTotalBytes, ChatMediaSecurity::MAX_UNTRUSTED_SINGLE_FRAME_BYTES);
+			if(!ChatMediaSecurity::IsBoundedPngHeader(pData, DataSize, MaxSide, MaxBytes))
+				return false;
+		}
 		SMediaRawFrame Frame;
 		CByteBufferReader Reader(pData, DataSize);
 		int PngliteIncompatible;

@@ -157,7 +157,7 @@ void CMenus::RenderSettingsFClientGeneral(CUIRect MainView)
 	// --- Right Column: Launcher FClient ---
 	{
 		CUIRect CardBg, Card;
-		RightCol.HSplitTop(250.0f, &CardBg, &RightCol);
+		RightCol.HSplitTop(330.0f, &CardBg, &RightCol);
 		BestClientUiTheme::DrawUiBlock(&CardBg, IGraphics::CORNER_ALL, 10.0f);
 		CardBg.Margin(12.0f, &Card);
 
@@ -180,7 +180,26 @@ void CMenus::RenderSettingsFClientGeneral(CUIRect MainView)
 		static int s_FClientRecentPanelId = 0;
 		DoButton_CheckBoxAutoVMarginAndSet(&s_FClientRecentPanelId, "Mini ventana de Mapas Recientes en menú Juego (derecha)", &g_Config.m_FcGameRecentMapsPanel, &Row, LineSize);
 
-		Card.HSplitTop(22.0f, nullptr, &Card);
+		Card.HSplitTop(12.0f, nullptr, &Card);
+		Card.HSplitTop(LineSize, &Row, &Card);
+		Ui()->DoLabel(&Row, "Seguridad de Chat Media", 12.5f, TEXTALIGN_ML);
+
+		Card.HSplitTop(2.0f, nullptr, &Card);
+		Card.HSplitTop(LineSize, &Row, &Card);
+		static int s_FClientChatMediaEnableId = 0;
+		DoButton_CheckBoxAutoVMarginAndSet(&s_FClientChatMediaEnableId, "Mostrar previews de imágenes/GIFs en chat", &g_Config.m_BcChatMediaPreview, &Row, LineSize);
+
+		Card.HSplitTop(4.0f, nullptr, &Card);
+		Card.HSplitTop(LineSize, &Row, &Card);
+		static int s_FClientChatMediaAutoLoadId = 0;
+		DoButton_CheckBoxAutoVMarginAndSet(&s_FClientChatMediaAutoLoadId, "Carga automática sin clic (OFF = Click-to-Load seguro)", &g_Config.m_FcChatMediaAutoLoad, &Row, LineSize);
+
+		Card.HSplitTop(4.0f, nullptr, &Card);
+		Card.HSplitTop(LineSize, &Row, &Card);
+		static int s_FClientChatMediaFilterId = 0;
+		DoButton_CheckBoxAutoVMarginAndSet(&s_FClientChatMediaFilterId, "Filtro estricto de dominios permitidos (HTTPS)", &g_Config.m_BcChatMediaContentFilter, &Row, LineSize);
+
+		Card.HSplitTop(16.0f, nullptr, &Card);
 		Card.HSplitTop(LineSize, &Row, &Card);
 		char aVer[64];
 		str_format(aVer, sizeof(aVer), "Versión actual: fClient %s", BESTCLIENT_VERSION);

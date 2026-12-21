@@ -269,6 +269,60 @@ void CVoting::RenderBackground(const CUIRect &Rect, int Corners, float Rounding,
 		return;
 	Rect.Draw(ColorRGBA(0.0f, 0.0f, 0.0f, 0.4f * ModuleAlpha), Corners, Rounding);
 }
+
+bool CVoting::HasMapPreviewBanner(bool ForcePreview) const
+{
+	return !ForcePreview && g_Config.m_BcServerMapPreview != 0 && Client()->State() == IClient::STATE_ONLINE && m_VoteMapPreview.IsReady();
+}
+
+void CVoting::RenderMapPreviewBanner(const CUIRect &BannerRect, int Corners, float Rounding, float Scale, float ModuleAlpha) const
+{
+	if(BannerRect.w <= 0.0f || BannerRect.h <= 0.0f)
+		return;
+
+	m_VoteMapPreview.DrawBanner(Graphics(), BannerRect, Corners, Rounding, ModuleAlpha);
+
+	// Optional compact difficulty/category pill in the bottom-right corner
+	CServerMapPreview::SMapCatalogInfo Info;
+	if(!m_VoteMapPreview.MapName().empty() &&
+		GameClient()->m_Menus.ServerMapPreview().LookupCatalog(m_VoteMapPreview.MapName().c_str(), Info))
+	{
+		char aBadge[96];
+		aBadge[0] = '\0';
+		if(!Info.m_Type.empty() && Info.m_Stars > 0)
+			str_format(aBadge, sizeof(aBadge), "%s ★%d", Info.m_Type.c_str(), std::clamp(Info.m_Stars, 0, 5));
+		else if(!Info.m_Type.empty())
+			str_copy(aBadge, Info.m_Type.c_str(), sizeof(aBadge));
+		else if(Info.m_Stars > 0)
+			str_format(aBadge, sizeof(aBadge), "★%d", std::clamp(Info.m_Stars, 0, 5));
+
+		if(aBadge[0] != '\0')
+		{
+			const float FontSize = 4.6f * Scale;
+			const float TextW = TextRender()->TextWidth(FontSize, aBadge);
+			const float PadX = 3.2f * Scale;
+			const float PillW = std::min(BannerRect.w - 4.0f * Scale, TextW + PadX * 2.0f);
+			const float PillH = 7.6f * Scale;
+			CUIRect Pill;
+			Pill.w = PillW;
+			Pill.h = PillH;
+			Pill.x = BannerRect.x + BannerRect.w - PillW - 2.5f * Scale;
+			Pill.y = BannerRect.y + BannerRect.h - PillH - 2.5f * Scale;
+			Pill.Draw(ColorRGBA(0.05f, 0.06f, 0.09f, 0.78f * ModuleAlpha), IGraphics::CORNER_ALL, 2.2f * Scale);
+			const ColorRGBA CatCol = Info.m_Type.empty() ? ColorRGBA(1.0f, 0.88f, 0.35f, 1.0f) : CServerMapPreview::GetCategoryColor(Info.m_Type.c_str());
+			TextRender()->TextColor(CatCol.WithMultipliedAlpha(ModuleAlpha));
+			SLabelProperties BadgeProps;
+			BadgeProps.m_MaxWidth = Pill.w - PadX;
+			BadgeProps.m_EllipsisAtEnd = true;
+			Ui()->DoLabel(&Pill, aBadge, FontSize, TEXTALIGN_MC, BadgeProps);
+			TextRender()->TextColor(TextRender()->DefaultTextColor());
+		}
+	}
+
+	// Subtle 1px-equivalent divider separating banner and footer
+	const float SepH = std::max(0.5f, 0.75f * Scale);
+	Graphics()->DrawRect(BannerRect.x, BannerRect.y + BannerRect.h - SepH, BannerRect.w, SepH, ColorRGBA(1.0f, 1.0f, 1.0f, 0.14f * ModuleAlpha), IGraphics::CORNER_NONE, 0.0f);
+}
 // bestclient
 
 void CVoting::OnConsoleInit()
@@ -379,6 +433,9 @@ void CVoting::Render(bool ForcePreview)
 		return;
 	}
 
+	if(!ForcePreview && g_Config.m_BcServerMapPreview && Client()->State() == IClient::STATE_ONLINE)
+		m_VoteMapPreview.Prepare(GameClient(), m_aDescription, m_aReason);
+
 	if(g_Config.m_TcMiniVoteHud > 0)
 	{
 		GameClient()->m_TClient.RenderMiniVoteHud(ForcePreview);
@@ -394,7 +451,24 @@ void CVoting::Render(bool ForcePreview)
 	const float Scale = std::clamp(Layout.m_Scale / 100.0f, 0.25f, 3.0f);
 	const float ModuleAlpha = HudLayout::AlphaFactor(HudLayout::MODULE_VOTES);
 	const int Corners = HudLayout::BackgroundCorners(IGraphics::CORNER_ALL, View.x, View.y, View.w, View.h, HudWidth, HudHeight);
-	RenderBackground(View, Corners, 3.0f * Scale, ModuleAlpha, ForcePreview);
+	const bool HasBanner = HasMapPreviewBanner(ForcePreview);
+	if(HasBanner)
+	{
+		const float Rounding = 4.0f * Scale;
+		// Subtle outer frame / backdrop
+		CUIRect Frame = View;
+		Frame.Margin(-0.6f * Scale, &Frame);
+		Frame.Draw(ColorRGBA(0.0f, 0.0f, 0.0f, 0.28f * ModuleAlpha), Corners, Rounding + 0.5f * Scale);
+
+		CUIRect BannerRect;
+		View.HSplitTop(60.0f * Scale, &BannerRect, &View);
+		RenderMapPreviewBanner(BannerRect, Corners & IGraphics::CORNER_T, Rounding, Scale, ModuleAlpha);
+		View.Draw(ColorRGBA(0.06f, 0.07f, 0.10f, 0.88f * ModuleAlpha), Corners & IGraphics::CORNER_B, Rounding);
+	}
+	else
+	{
+		RenderBackground(View, Corners, 3.0f * Scale, ModuleAlpha, ForcePreview);
+	}
 	View.Margin(3.0f * Scale, &View);
 
 	SLabelProperties Props;
@@ -423,10 +497,14 @@ void CVoting::Render(bool ForcePreview)
 	View.HSplitTop(6.0f * Scale, &Row, &View);
 	str_format(aBuf, sizeof(aBuf), "%s %s", Localize("Reason:"), ForcePreview ? Localize("Editor preview") : VoteReason());
 	Props.m_MaxWidth = Row.w;
+	if(HasBanner)
+		TextRender()->TextColor(ColorRGBA(0.82f, 0.86f, 0.92f, 0.92f * ModuleAlpha));
 	Ui()->DoLabel(&Row, aBuf, 6.0f * Scale, TEXTALIGN_ML, Props);
+	if(HasBanner)
+		TextRender()->TextColor(TextRender()->DefaultTextColor());
 
 	View.HSplitTop(3.0f * Scale, nullptr, &View);
-	View.HSplitTop(4.0f * Scale, &Row, &View);
+	View.HSplitTop((HasBanner ? 4.5f : 4.0f) * Scale, &Row, &View);
 	RenderBars(Row);
 
 	View.HSplitTop(3.0f * Scale, nullptr, &View);
@@ -459,7 +537,10 @@ CUIRect CVoting::GetHudRect(float HudWidth, float HudHeight, bool ForcePreview) 
 	const auto Layout = HudLayout::Get(HudLayout::MODULE_VOTES, HudWidth, HudHeight);
 	const float Scale = std::clamp(Layout.m_Scale / 100.0f, 0.25f, 3.0f);
 	const bool Mini = g_Config.m_TcMiniVoteHud > 0;
-	CUIRect Rect = {Layout.m_X, Layout.m_Y, (Mini ? 70.0f : 120.0f) * Scale, (Mini ? 35.0f : 38.0f) * Scale};
+	const bool HasBanner = HasMapPreviewBanner(ForcePreview);
+	const float RectW = (Mini ? (HasBanner ? 92.0f : 70.0f) : (HasBanner ? 132.0f : 120.0f)) * Scale;
+	const float RectH = (Mini ? (HasBanner ? 75.0f : 35.0f) : (HasBanner ? 98.0f : 38.0f)) * Scale;
+	CUIRect Rect = {Layout.m_X, Layout.m_Y, RectW, RectH};
 	Rect.x = std::clamp(Rect.x, 0.0f, std::max(0.0f, HudWidth - Rect.w));
 	Rect.y = std::clamp(Rect.y, 0.0f, std::max(0.0f, HudHeight - Rect.h));
 	if(!ForcePreview)

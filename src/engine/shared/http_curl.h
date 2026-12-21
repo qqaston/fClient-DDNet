@@ -45,6 +45,7 @@ private:
 	static int ProgressCallback(void *pUser, double DlTotal, double DlCurr, double UlTotal, double UlCurr);
 	static size_t HeaderCallback(char *pData, size_t Size, size_t Number, void *pUser);
 	static size_t WriteCallback(char *pData, size_t Size, size_t Number, void *pUser);
+	static curl_socket_t OpenSocketCallback(void *pClientp, curlsocktype Purpose, struct curl_sockaddr *pAddress);
 };
 
 class CHttpCurl : public IEngineHttp

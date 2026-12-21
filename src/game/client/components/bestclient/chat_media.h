@@ -21,6 +21,7 @@ class CChat;
 enum class EChatMediaState
 {
 	NONE = 0,
+	PENDING_CONSENT,
 	QUEUED,
 	LOADING,
 	DECODING,
@@ -61,6 +62,7 @@ struct SChatMediaLine
 	std::vector<std::string> m_vMediaCandidates;
 	int m_MediaCandidateIndex = -1;
 	int m_MediaRetryCount = 0;
+	int m_MediaRedirectCount = 0;
 	std::shared_ptr<IHttpRequest> m_pMediaRequest;
 	std::shared_ptr<CChatMediaDecodeJob> m_pMediaDecodeJob;
 	std::optional<SMediaDecodedFrames> m_OptMediaDecodedFrames;
@@ -92,6 +94,7 @@ class CChatMedia : public CComponent
 	bool m_HideMediaByBind = false;
 	int m_FullscreenMediaLineIndex = -1;
 	char m_aFullscreenMediaUrl[512] = "";
+	int64_t m_LastAutoQueueTick = 0;
 
 	static bool IsDirectMediaUrl(const char *pUrl);
 	static void ExtractMediaUrlsFromText(const char *pText, std::vector<std::string> &vOutUrls);

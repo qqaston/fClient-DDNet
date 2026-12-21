@@ -77,6 +77,7 @@ public:
 	void AllowHttp(bool AllowHttp) { m_AllowHttp = AllowHttp; }
 	void FollowRedirects(bool FollowRedirects) { m_FollowRedirects = FollowRedirects; }
 	void DirectConnection(bool DirectConnection) { m_DirectConnection = DirectConnection; }
+	void RestrictToPublicIps(bool Restrict) { m_RestrictToPublicIps = Restrict; }
 	// bestclient
 	// Download to memory only. Get the result via `Result*`.
 	void WriteToMemory();
@@ -141,6 +142,8 @@ public:
 	int StatusCode() const;
 	std::optional<int64_t> ResultAgeSeconds() const;
 	std::optional<int64_t> ResultLastModified() const;
+	const std::string &ResultContentType() const { return m_ResultContentType; }
+	const std::string &ResultLocation() const { return m_ResultLocation; }
 
 protected:
 	static const char *const USER_AGENT_STRING;
@@ -172,6 +175,7 @@ protected:
 	bool m_AllowHttp = false;
 	bool m_FollowRedirects = true;
 	bool m_DirectConnection = false;
+	bool m_RestrictToPublicIps = false;
 	// bestclient
 	bool m_ValidateBeforeOverwrite = false;
 	std::optional<SHA256_DIGEST> m_ExpectedSha256 = std::nullopt;
@@ -184,6 +188,8 @@ protected:
 	int m_StatusCode = 0;
 	std::optional<int64_t> m_ResultDate = std::nullopt;
 	std::optional<int64_t> m_ResultLastModified = std::nullopt;
+	std::string m_ResultContentType;
+	std::string m_ResultLocation;
 
 	bool m_WriteToMemory = true;
 	bool m_WriteToFile = false;

@@ -10,6 +10,10 @@
 #include <game/map/render_interfaces.h>
 #include <game/mapitems.h>
 
+#include <atomic>
+#include <cstdint>
+#include <vector>
+
 enum EMapImageModType
 {
 	MAP_IMAGE_MOD_TYPE_DDNET = 0,
@@ -55,6 +59,38 @@ public:
 	void OnInit() override;
 	void Unload();
 	void LoadBackground(class CLayers *pLayers, class IMap *pMap);
+
+	struct SPreparedMapImage
+	{
+		int m_Index = -1;
+		int m_LoadFlag = 0;
+		char m_aTexName[IO_MAX_PATH_LENGTH]{};
+		CImageInfo m_ImageInfo;
+		bool m_Valid = false;
+
+		SPreparedMapImage() = default;
+		SPreparedMapImage(SPreparedMapImage &&Other) noexcept = default;
+		SPreparedMapImage &operator=(SPreparedMapImage &&Other) noexcept = default;
+		SPreparedMapImage(const SPreparedMapImage &) = delete;
+		SPreparedMapImage &operator=(const SPreparedMapImage &) = delete;
+		~SPreparedMapImage() { m_ImageInfo.Free(); }
+	};
+
+	struct SPreparedMapImages
+	{
+		int m_Count = 0;
+		std::vector<SPreparedMapImage> m_vImages;
+
+		void Free()
+		{
+			m_vImages.clear();
+			m_Count = 0;
+		}
+	};
+
+	static bool PrepareImagesCpu(IGraphics *pGraphics, IStorage *pStorage, class CLayers *pLayers, class IMap *pMap, bool IsSixup, int TextureLoadFlags, bool HasTextureArrays, SPreparedMapImages &Out, const std::atomic<bool> *pAbort);
+	void BeginPreparedUpload(int Count);
+	bool UploadPreparedStep(SPreparedMapImages &Prepared, int &NextIndex, int64_t BudgetUs);
 
 	// DDRace
 	IGraphics::CTextureHandle GetEntities(EMapImageEntityLayerType EntityLayerType) override;

@@ -18,6 +18,17 @@
 
 #include <curl/curl.h>
 
+#if defined(CONF_FAMILY_WINDOWS)
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#endif
+
+#include <game/client/components/bestclient/chat_media_security.h>
+
 static int CurlDebug(CURL *pHandle, curl_infotype Type, char *pData, size_t DataSize, void *pUser)
 {
 	char TypeChar;
@@ -92,7 +103,7 @@ bool CHttpRequestCurl::ConfigureHandle(CURL *pHandle)
 	}
 
 	// bestclient
-	const bool AllowHttp = g_Config.m_HttpAllowInsecure || m_AllowHttp;
+	const bool AllowHttp = !m_RestrictToPublicIps && (g_Config.m_HttpAllowInsecure || m_AllowHttp);
 #if LIBCURL_VERSION_NUM >= 0x075500
 	const char *pProtocols = AllowHttp ? "https,http" : "https";
 	curl_easy_setopt(pHandle, CURLOPT_PROTOCOLS_STR, pProtocols);
@@ -113,9 +124,17 @@ bool CHttpRequestCurl::ConfigureHandle(CURL *pHandle)
 #pragma GCC diagnostic pop
 #endif
 #endif
-	curl_easy_setopt(pHandle, CURLOPT_FOLLOWLOCATION, m_FollowRedirects ? 1L : 0L);
+	curl_easy_setopt(pHandle, CURLOPT_FOLLOWLOCATION, (!m_RestrictToPublicIps && m_FollowRedirects) ? 1L : 0L);
 	if(m_DirectConnection)
 		curl_easy_setopt(pHandle, CURLOPT_NOPROXY, "*");
+	if(m_RestrictToPublicIps)
+	{
+		curl_easy_setopt(pHandle, CURLOPT_OPENSOCKETFUNCTION, OpenSocketCallback);
+		curl_easy_setopt(pHandle, CURLOPT_OPENSOCKETDATA, this);
+		curl_easy_setopt(pHandle, CURLOPT_COOKIEFILE, nullptr);
+		curl_easy_setopt(pHandle, CURLOPT_REFERER, "");
+		curl_easy_setopt(pHandle, CURLOPT_NOPROXY, "*");
+	}
 	// bestclient
 	curl_easy_setopt(pHandle, CURLOPT_MAXREDIRS, 4L);
 	if(m_FailOnErrorStatus)
@@ -145,8 +164,9 @@ bool CHttpRequestCurl::ConfigureHandle(CURL *pHandle)
 #endif
 	curl_easy_setopt(pHandle, CURLOPT_IPRESOLVE, m_IpResolve == IPRESOLVE::V4 ? CURL_IPRESOLVE_V4 : (m_IpResolve == IPRESOLVE::V6 ? CURL_IPRESOLVE_V6 : CURL_IPRESOLVE_WHATEVER));
 	// bestclient
-	curl_easy_setopt(pHandle, CURLOPT_SSL_VERIFYPEER, m_VerifyPeer ? 1L : 0L);
-	curl_easy_setopt(pHandle, CURLOPT_SSL_VERIFYHOST, m_VerifyPeer ? 2L : 0L);
+	const bool EnforceVerifyPeer = m_RestrictToPublicIps || m_VerifyPeer;
+	curl_easy_setopt(pHandle, CURLOPT_SSL_VERIFYPEER, EnforceVerifyPeer ? 1L : 0L);
+	curl_easy_setopt(pHandle, CURLOPT_SSL_VERIFYHOST, EnforceVerifyPeer ? 2L : 0L);
 	if(!m_CaInfoBlob.empty())
 	{
 		curl_blob CaInfoBlob{const_cast<char *>(m_CaInfoBlob.data()), m_CaInfoBlob.size(), CURL_BLOB_NOCOPY};
@@ -212,10 +232,14 @@ size_t CHttpRequestCurl::OnHeader(char *pHeader, size_t HeaderSize)
 		m_ResponseHeadersEnded = false;
 		m_ResultDate = {};
 		m_ResultLastModified = {};
+		m_ResultContentType.clear();
+		m_ResultLocation.clear();
 	}
 
 	static const char DATE[] = "Date: ";
 	static const char LAST_MODIFIED[] = "Last-Modified: ";
+	static const char CONTENT_TYPE[] = "Content-Type: ";
+	static const char LOCATION[] = "Location: ";
 
 	// Trailing newline and null termination evens out.
 	if(HeaderSize - 1 >= sizeof(DATE) - 1 && str_startswith_nocase(pHeader, DATE))
@@ -237,6 +261,22 @@ size_t CHttpRequestCurl::OnHeader(char *pHeader, size_t HeaderSize)
 		{
 			m_ResultLastModified = Value;
 		}
+	}
+	if(HeaderSize >= sizeof(CONTENT_TYPE) - 1 && str_startswith_nocase(pHeader, CONTENT_TYPE))
+	{
+		size_t ValueLen = HeaderSize - (sizeof(CONTENT_TYPE) - 1);
+		while(ValueLen > 0 && (pHeader[sizeof(CONTENT_TYPE) - 1 + ValueLen - 1] == '\r' || pHeader[sizeof(CONTENT_TYPE) - 1 + ValueLen - 1] == '\n' || pHeader[sizeof(CONTENT_TYPE) - 1 + ValueLen - 1] == ' '))
+			--ValueLen;
+		ValueLen = std::min<size_t>(ValueLen, 128);
+		m_ResultContentType.assign(pHeader + (sizeof(CONTENT_TYPE) - 1), ValueLen);
+	}
+	if(HeaderSize >= sizeof(LOCATION) - 1 && str_startswith_nocase(pHeader, LOCATION))
+	{
+		size_t ValueLen = HeaderSize - (sizeof(LOCATION) - 1);
+		while(ValueLen > 0 && (pHeader[sizeof(LOCATION) - 1 + ValueLen - 1] == '\r' || pHeader[sizeof(LOCATION) - 1 + ValueLen - 1] == '\n' || pHeader[sizeof(LOCATION) - 1 + ValueLen - 1] == ' '))
+			--ValueLen;
+		ValueLen = std::min<size_t>(ValueLen, 512);
+		m_ResultLocation.assign(pHeader + (sizeof(LOCATION) - 1), ValueLen);
 	}
 
 	return HeaderSize;
@@ -298,6 +338,33 @@ int CHttpRequestCurl::ProgressCallback(void *pUser, double DlTotal, double DlCur
 		pTask->m_pProgressCallback->OnProgress();
 	}
 	return pTask->m_Abort ? -1 : 0;
+}
+
+curl_socket_t CHttpRequestCurl::OpenSocketCallback(void *pClientp, curlsocktype Purpose, struct curl_sockaddr *pAddress)
+{
+	(void)pClientp;
+	if(Purpose != CURLSOCKTYPE_IPCXN || !pAddress)
+		return CURL_SOCKET_BAD;
+
+	if(pAddress->family == AF_INET)
+	{
+		const auto *pSin = reinterpret_cast<const struct sockaddr_in *>(&pAddress->addr);
+		const uint32_t AddrHost = ntohl(pSin->sin_addr.s_addr);
+		if(!ChatMediaSecurity::IsPublicIpv4(AddrHost))
+			return CURL_SOCKET_BAD;
+	}
+	else if(pAddress->family == AF_INET6)
+	{
+		const auto *pSin6 = reinterpret_cast<const struct sockaddr_in6 *>(&pAddress->addr);
+		if(!ChatMediaSecurity::IsPublicIpv6(pSin6->sin6_addr.s6_addr))
+			return CURL_SOCKET_BAD;
+	}
+	else
+	{
+		return CURL_SOCKET_BAD;
+	}
+
+	return socket(pAddress->family, pAddress->socktype, pAddress->protocol);
 }
 
 std::unique_ptr<IHttpRequest> CreateHttpRequest(const char *pUrl)

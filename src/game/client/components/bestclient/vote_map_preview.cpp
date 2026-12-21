@@ -179,6 +179,77 @@ void CVoteMapPreview::Update(CGameClient *pClient, const char *pDescription, con
 	}
 }
 
+void CVoteMapPreview::Prepare(CGameClient *pClient, const char *pDescription, const char *pReason)
+{
+#if defined(CONF_PLATFORM_EMSCRIPTEN)
+	(void)pClient;
+	(void)pDescription;
+	(void)pReason;
+#else
+	Update(pClient, pDescription, pReason);
+#endif
+}
+
+void CVoteMapPreview::DrawBanner(IGraphics *pGraphics, const CUIRect &Rect, int Corners, float Rounding, float Alpha) const
+{
+	if(Rect.w <= 0.0f || Rect.h <= 0.0f || Alpha <= 0.0f || !IsReady())
+		return;
+
+	const float Radius = std::min(Rounding, std::min(Rect.w, Rect.h) * 0.5f);
+	const float Aspect = Rect.w / Rect.h;
+	const float SpanU = std::min(1.0f, Aspect / m_Aspect);
+	const float SpanV = std::min(1.0f, m_Aspect / Aspect);
+	const auto U = [&](float X) { return 0.5f + (X / Rect.w - 0.5f) * SpanU; };
+	const auto V = [&](float Y) { return 0.5f + (Y / Rect.h - 0.5f) * SpanV; };
+	const auto Inset = [&](float X, int Left, int Right) {
+		float Offset = 0.0f;
+		if((Corners & Left) && X < Radius)
+			Offset = Radius - X;
+		else if((Corners & Right) && X > Rect.w - Radius)
+			Offset = X - (Rect.w - Radius);
+		return Radius - std::sqrt(std::max(0.0f, Radius * Radius - Offset * Offset));
+	};
+	const ColorRGBA FullColor(1.0f, 1.0f, 1.0f, Alpha);
+	const auto Strip = [&](float Left, float Right) {
+		if(Right <= Left)
+			return;
+		const float LT = Inset(Left, IGraphics::CORNER_TL, IGraphics::CORNER_TR);
+		const float RT = Inset(Right, IGraphics::CORNER_TL, IGraphics::CORNER_TR);
+		const float LB = Rect.h - Inset(Left, IGraphics::CORNER_BL, IGraphics::CORNER_BR);
+		const float RB = Rect.h - Inset(Right, IGraphics::CORNER_BL, IGraphics::CORNER_BR);
+		pGraphics->QuadsSetSubsetFree(U(Left), V(LT), U(Right), V(RT), U(Left), V(LB), U(Right), V(RB));
+		pGraphics->SetColor4(FullColor, FullColor, FullColor, FullColor);
+		const IGraphics::CFreeformItem Quad(Rect.x + Left, Rect.y + LT, Rect.x + Right, Rect.y + RT,
+			Rect.x + Left, Rect.y + LB, Rect.x + Right, Rect.y + RB);
+		pGraphics->QuadsDrawFreeform(&Quad, 1);
+	};
+	constexpr int Segments = 8;
+	pGraphics->WrapClamp();
+	pGraphics->TextureSet(m_Texture);
+	pGraphics->QuadsBegin();
+	for(int I = 0; I < Segments; ++I)
+		Strip(Radius * I / Segments, Radius * (I + 1) / Segments);
+	Strip(Radius, Rect.w - Radius);
+	for(int I = 0; I < Segments; ++I)
+		Strip(Rect.w - Radius + Radius * I / Segments, Rect.w - Radius + Radius * (I + 1) / Segments);
+	pGraphics->QuadsEnd();
+	pGraphics->TextureClear();
+	pGraphics->WrapNormal();
+
+	// Subtle bottom scrim (~22% height) so the banner blends cleanly into the dark vote footer
+	// and keeps any difficulty badge legible without darkening the map itself.
+	const float ScrimH = std::max(1.0f, Rect.h * 0.22f);
+	const float ScrimY = Rect.y + Rect.h - ScrimH;
+	const ColorRGBA ScrimTop(0.04f, 0.05f, 0.07f, 0.0f);
+	const ColorRGBA ScrimBottom(0.04f, 0.05f, 0.07f, 0.55f * Alpha);
+	pGraphics->QuadsBegin();
+	pGraphics->SetColor4(ScrimTop, ScrimTop, ScrimBottom, ScrimBottom);
+	const IGraphics::CFreeformItem ScrimQuad(Rect.x, ScrimY, Rect.x + Rect.w, ScrimY,
+		Rect.x, Rect.y + Rect.h, Rect.x + Rect.w, Rect.y + Rect.h);
+	pGraphics->QuadsDrawFreeform(&ScrimQuad, 1);
+	pGraphics->QuadsEnd();
+}
+
 bool CVoteMapPreview::Render(CGameClient *pClient, const char *pDescription, const char *pReason, const CUIRect &Rect, int Corners, float Rounding, float Alpha)
 {
 #if defined(CONF_PLATFORM_EMSCRIPTEN)

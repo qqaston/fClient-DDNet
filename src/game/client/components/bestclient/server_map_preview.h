@@ -16,7 +16,11 @@
 
 class CEnvelopeState;
 class CLayers;
+class CDownloadedMapsIndexJob;
+class CMapPreviewLoadJob;
 class IHttpRequest;
+struct SAsyncUploadState;
+struct SDownloadedMapsIndex;
 struct SMapDatabase;
 struct SPreviewCache;
 struct SPreviewSlot;
@@ -69,15 +73,21 @@ private:
 	{
 		EMPTY,
 		DOWNLOADING,
+		LOADING_CPU,
+		UPLOADING_GPU,
 		READY,
 		FAILED,
 	};
 
 	std::unique_ptr<SPreviewSlot> m_pSlot;
 	std::unique_ptr<SPreviewCache> m_pCache;
+	std::unique_ptr<SAsyncUploadState> m_pUploadState;
+	std::shared_ptr<CMapPreviewLoadJob> m_pLoadJob;
 	std::shared_ptr<IHttpRequest> m_pDownload;
 	std::shared_ptr<IHttpRequest> m_pMapInfoRequest;
 	std::unique_ptr<SMapDatabase> m_pMapDatabase;
+	std::unique_ptr<SDownloadedMapsIndex> m_pDownloadedIndex;
+	std::shared_ptr<CDownloadedMapsIndexJob> m_pIndexJob;
 
 	EState m_State = EState::EMPTY;
 	bool m_Expanded = false;
@@ -94,8 +104,13 @@ private:
 	bool m_MapInfoStarted = false;
 	bool m_MapInfoSaveToDisk = false;
 	bool m_DownloadIsPreviewFile = false;
+	bool m_TriedNameFallback = false;
+	bool m_DownloadedIndexStarted = false;
 	char m_aPendingDownloadKey[MAX_MAP_LENGTH + SHA256_MAXSTRSIZE]{};
 	char m_aPendingDownloadMap[MAX_MAP_LENGTH]{};
+	char m_aPendingLocalPath[IO_MAX_PATH_LENGTH]{};
+	int m_PendingLocalStorageType = 0;
+	bool m_PendingHasLocal = false;
 	float m_PendingDownloadAt = -1.0f;
 	char m_aKey[MAX_MAP_LENGTH + SHA256_MAXSTRSIZE]{};
 	char m_aMapName[MAX_MAP_LENGTH]{};
@@ -111,7 +126,13 @@ private:
 	void ParkSlot();
 	bool TakeCached(const char *pKey);
 	void AbortDownload();
+	void AbortAsyncLoad();
+	void StartAsyncLoad(const char *pMapName, const char *pMapPath, int StorageType);
+	void PollAsyncLoad();
 	void PollDownload();
+	void EnsureDownloadedMapsIndex();
+	void PollDownloadedMapsIndex();
+	void IndexDownloadedMap(const char *pMapName, const char *pRelPath);
 	void ResetCamera();
 	void ClampCamera(float Aspect);
 	void HandleInput(const CUIRect &MapRect, const CUIRect &WheelRect, const CUIRect &Ignore);

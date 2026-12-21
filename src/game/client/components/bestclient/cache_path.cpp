@@ -37,22 +37,68 @@ namespace
 
 bool BestClient::IsSafeCachePath(IStorage *pStorage, int StorageType, const char *pPath, bool ForDownload)
 {
-	const char *pSeparator = std::strchr(pPath, '/');
-	if(!pSeparator || !str_valid_filename(pSeparator + 1))
-		return false;
-	char aDirectory[32];
-	if((size_t)(pSeparator - pPath) >= sizeof(aDirectory))
-		return false;
-	str_truncate(aDirectory, sizeof(aDirectory), pPath, pSeparator - pPath);
-	if(!str_valid_filename(aDirectory))
+	if(!pStorage || !pPath || pPath[0] == '\0' || pPath[0] == '/')
 		return false;
 
-	char aFullPath[IO_MAX_PATH_LENGTH];
-	pStorage->GetCompletePath(StorageType, aDirectory, aFullPath, sizeof(aFullPath));
-	const int DirectoryLength = str_length(aFullPath);
-	if(DirectoryLength + str_length(pSeparator) >= (int)sizeof(aFullPath) || !IsSafeComponent(aFullPath, true, false))
+	// Split relative path into safe segments (at least dir/file, at most 4 segments, e.g. downloadedmaps/previews/foo.map)
+	constexpr int MAX_SEGMENTS = 4;
+	const char *apSegStart[MAX_SEGMENTS];
+	size_t aSegLen[MAX_SEGMENTS];
+	int NumSegments = 0;
+
+	const char *pCur = pPath;
+	while(true)
+	{
+		if(NumSegments >= MAX_SEGMENTS)
+			return false;
+		const char *pSlash = std::strchr(pCur, '/');
+		const size_t Len = pSlash ? (size_t)(pSlash - pCur) : std::strlen(pCur);
+		if(Len == 0)
+			return false;
+		apSegStart[NumSegments] = pCur;
+		aSegLen[NumSegments] = Len;
+		++NumSegments;
+		if(!pSlash)
+			break;
+		pCur = pSlash + 1;
+	}
+	if(NumSegments < 2)
 		return false;
-	str_append(aFullPath, pSeparator);
+
+	char aSegment[IO_MAX_PATH_LENGTH];
+	for(int i = 0; i < NumSegments; ++i)
+	{
+		if(aSegLen[i] >= sizeof(aSegment))
+			return false;
+		str_truncate(aSegment, sizeof(aSegment), apSegStart[i], aSegLen[i]);
+		if(!str_valid_filename(aSegment))
+			return false;
+	}
+
+	// Verify first directory and every intermediate directory component (no symlinks / reparse points)
+	char aFullPath[IO_MAX_PATH_LENGTH];
+	str_truncate(aSegment, sizeof(aSegment), apSegStart[0], aSegLen[0]);
+	pStorage->GetCompletePath(StorageType, aSegment, aFullPath, sizeof(aFullPath));
+	if(!IsSafeComponent(aFullPath, true, false))
+		return false;
+
+	for(int i = 1; i < NumSegments - 1; ++i)
+	{
+		str_truncate(aSegment, sizeof(aSegment), apSegStart[i], aSegLen[i]);
+		if(str_length(aFullPath) + 1 + (int)aSegLen[i] >= (int)sizeof(aFullPath))
+			return false;
+		str_append(aFullPath, "/");
+		str_append(aFullPath, aSegment);
+		if(!IsSafeComponent(aFullPath, true, false))
+			return false;
+	}
+
+	// Verify final filename component
+	str_truncate(aSegment, sizeof(aSegment), apSegStart[NumSegments - 1], aSegLen[NumSegments - 1]);
+	if(str_length(aFullPath) + 1 + (int)aSegLen[NumSegments - 1] >= (int)sizeof(aFullPath))
+		return false;
+	str_append(aFullPath, "/");
+	str_append(aFullPath, aSegment);
 	if(!IsSafeComponent(aFullPath, false, ForDownload))
 		return false;
 	if(!ForDownload)

@@ -41,6 +41,10 @@ public:
 	void Reset(IGraphics *pGraphics);
 	void Cancel(IGraphics *pGraphics);
 	void Suspend(IGraphics *pGraphics);
+	void Prepare(CGameClient *pClient, const char *pDescription, const char *pReason);
+	bool IsReady() const { return m_State == EState::READY && m_Texture.IsValid() && !m_Texture.IsNullTexture(); }
+	const std::string &MapName() const { return m_Name; }
+	void DrawBanner(IGraphics *pGraphics, const CUIRect &Rect, int Corners, float Rounding, float Alpha) const;
 	bool Render(CGameClient *pClient, const char *pDescription, const char *pReason, const CUIRect &Rect, int Corners, float Rounding, float Alpha);
 };
 

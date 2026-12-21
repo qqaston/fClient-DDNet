@@ -1,5 +1,6 @@
 /* Copyright © 2026 BestProject Team */
 #include "chat_media.h"
+#include "chat_media_security.h"
 
 #include <base/color.h>
 #include <base/log.h>
@@ -28,19 +29,23 @@ static constexpr int CHAT_MEDIA_MAX_CONCURRENT_DOWNLOADS = 2;
 static constexpr int CHAT_MEDIA_MAX_COMPLETED_DECODE_PER_FRAME = 1;
 static constexpr int CHAT_MEDIA_MAX_TEXTURE_UPLOADS_PER_FRAME = 1;
 static constexpr int64_t CHAT_MEDIA_TEXTURE_UPLOAD_BUDGET_US = 1000;
-static constexpr int64_t CHAT_MEDIA_MAX_RESPONSE_SIZE = 64 * 1024 * 1024;
-static constexpr int CHAT_MEDIA_MAX_GIF_FRAMES = 120;
+static constexpr int64_t CHAT_MEDIA_MAX_RESPONSE_SIZE = (int64_t)ChatMediaSecurity::MAX_MEDIA_RESPONSE_BYTES;
+static constexpr int64_t CHAT_MEDIA_MAX_HTML_RESPONSE_SIZE = (int64_t)ChatMediaSecurity::MAX_HTML_RESPONSE_BYTES;
+static constexpr int CHAT_MEDIA_MAX_GIF_FRAMES = 90;
 static constexpr int CHAT_MEDIA_MAX_DIMENSION = 480;
-static constexpr int CHAT_MEDIA_MAX_RESOLVE_DEPTH = 2;
+static constexpr int CHAT_MEDIA_MAX_RESOLVE_DEPTH = 1;
+static constexpr int CHAT_MEDIA_MAX_REDIRECTS = ChatMediaSecurity::MAX_REDIRECT_HOPS;
 static constexpr int CHAT_MEDIA_MAX_VIDEO_ANIMATION_MS = 10000;
 static constexpr int CHAT_MEDIA_MAX_RETRIES = 3;
 static constexpr float CHAT_MEDIA_MAX_PREVIEW_HEIGHT = 70.0f;
 static constexpr float CHAT_MEDIA_MAX_PREVIEW_HEIGHT_SCOREBOARD = 56.0f;
 static constexpr float CHAT_MEDIA_COMPACT_EXPANDED_HEIGHT = 150.0f;
 static constexpr float CHAT_MEDIA_PREVIEW_SIZE_SCALE = 0.9f;
-static constexpr int CHAT_MEDIA_MAX_URL_LENGTH = 240;
-static constexpr int CHAT_MEDIA_MAX_HTML_CANDIDATES = 32;
-static constexpr size_t CHAT_MEDIA_MAX_ANIMATED_MEMORY_BYTES = 24ull * 1024ull * 1024ull;
+static constexpr int CHAT_MEDIA_MAX_URL_LENGTH = (int)ChatMediaSecurity::MAX_URL_LENGTH;
+static constexpr int CHAT_MEDIA_MAX_HTML_CANDIDATES = 8;
+static constexpr size_t CHAT_MEDIA_MAX_ANIMATED_MEMORY_BYTES = 16ull * 1024ull * 1024ull;
+static constexpr int CHAT_MEDIA_MAX_AUTO_QUEUED = 8;
+static constexpr int64_t CHAT_MEDIA_AUTO_RATE_LIMIT_MS = 3000;
 static constexpr bool CHAT_MEDIA_ANIMATE_VIDEOS = true;
 static constexpr float CHAT_MEDIA_MIN_PREVIEW_SIDE = 28.0f;
 
@@ -206,41 +211,41 @@ protected:
 		Limits.m_MaxFrames = CHAT_MEDIA_MAX_GIF_FRAMES;
 		Limits.m_MaxTotalBytes = CHAT_MEDIA_MAX_ANIMATED_MEMORY_BYTES;
 		Limits.m_MaxAnimationDurationMs = CHAT_MEDIA_MAX_VIDEO_ANIMATION_MS;
+		Limits.m_StrictUntrusted = true;
+		Limits.m_MaxSourceDimension = (int)ChatMediaSecurity::MAX_UNTRUSTED_DIMENSION;
+		Limits.m_MaxPackets = 2000;
+		Limits.m_MaxDecodeMs = 3000;
+		Limits.m_pJob = this;
 
 		switch(m_MediaKind)
 		{
 		case EChatMediaKind::PHOTO:
-			m_Success = MediaDecoder::DecodeStaticImageCpu(m_pGraphics, m_vData.data(), m_vData.size(), m_aContextName, m_DecodedFrames, CHAT_MEDIA_MAX_DIMENSION);
-			if(!m_Success)
-				m_Success = DecodeSingleFrameFallback();
+			m_Success = MediaDecoder::DecodeStaticImageCpu(m_pGraphics, m_vData.data(), m_vData.size(), m_aContextName, m_DecodedFrames, Limits);
 			break;
 		case EChatMediaKind::ANIMATED:
 			Limits.m_DecodeAllFrames = true;
 			m_Success = MediaDecoder::DecodeImageWithFfmpegCpu(m_pGraphics, m_vData.data(), m_vData.size(), m_aContextName, m_DecodedFrames, Limits);
-			if(!m_Success)
+			if(!m_Success && State() != IJob::STATE_ABORTED)
 			{
 				Limits.m_DecodeAllFrames = false;
 				m_Success = MediaDecoder::DecodeImageWithFfmpegCpu(m_pGraphics, m_vData.data(), m_vData.size(), m_aContextName, m_DecodedFrames, Limits);
 			}
-			if(!m_Success)
-				m_Success = DecodeSingleFrameFallback();
 			break;
 		case EChatMediaKind::VIDEO:
 			Limits.m_DecodeAllFrames = CHAT_MEDIA_ANIMATE_VIDEOS;
 			m_Success = MediaDecoder::DecodeImageWithFfmpegCpu(m_pGraphics, m_vData.data(), m_vData.size(), m_aContextName, m_DecodedFrames, Limits);
-			if(!m_Success)
+			if(!m_Success && State() != IJob::STATE_ABORTED)
 			{
 				Limits.m_DecodeAllFrames = false;
 				m_Success = MediaDecoder::DecodeImageWithFfmpegCpu(m_pGraphics, m_vData.data(), m_vData.size(), m_aContextName, m_DecodedFrames, Limits);
 			}
-			if(!m_Success)
-				m_Success = DecodeSingleFrameFallback();
 			break;
 		case EChatMediaKind::UNKNOWN:
 		default:
 			m_Success = false;
 			break;
 		}
+		(void)DecodeSingleFrameFallback;
 
 		if(State() == IJob::STATE_ABORTED)
 		{
@@ -345,102 +350,17 @@ static std::string TrimAsciiWhitespaceCopy(std::string Value)
 	return Value;
 }
 
-static std::string NormalizeAllowedMediaDomain(std::string Domain)
-{
-	Domain = TrimAsciiWhitespaceCopy(std::move(Domain));
-	std::transform(Domain.begin(), Domain.end(), Domain.begin(), [](unsigned char c) { return (char)std::tolower(c); });
-
-	const size_t SchemePos = Domain.find("://");
-	if(SchemePos != std::string::npos)
-		Domain = Domain.substr(SchemePos + 3);
-
-	const size_t AtPos = Domain.rfind('@');
-	if(AtPos != std::string::npos)
-		Domain = Domain.substr(AtPos + 1);
-
-	if(!Domain.empty() && Domain.front() == '[')
-	{
-		const size_t ClosePos = Domain.find(']');
-		if(ClosePos != std::string::npos)
-			Domain = Domain.substr(1, ClosePos - 1);
-	}
-	else
-	{
-		const size_t SlashPos = Domain.find_first_of("/?#");
-		if(SlashPos != std::string::npos)
-			Domain.resize(SlashPos);
-		const size_t ColonPos = Domain.find(':');
-		if(ColonPos != std::string::npos)
-			Domain.resize(ColonPos);
-	}
-
-	while(!Domain.empty() && (Domain.front() == '.' || std::isspace((unsigned char)Domain.front())))
-		Domain.erase(Domain.begin());
-	while(!Domain.empty() && (Domain.back() == '.' || std::isspace((unsigned char)Domain.back())))
-		Domain.pop_back();
-
-	return Domain;
-}
-
-static constexpr const char *s_pDefaultChatMediaAllowedDomains = "tenor.com; imgur.com; giphy.com; gifs.teeworlds.xyz";
-
-static bool IsAllowedChatMediaHostByDomainList(const std::string &HostLower, const char *pList, bool &HasDomains)
-{
-	HasDomains = false;
-	if(pList == nullptr || pList[0] == '\0')
-		return false;
-
-	const char *pTokenStart = pList;
-	while(true)
-	{
-		const char *pSep = str_find(pTokenStart, ";");
-		const size_t TokenLen = pSep ? (size_t)(pSep - pTokenStart) : str_length(pTokenStart);
-		std::string Domain = NormalizeAllowedMediaDomain(std::string(pTokenStart, TokenLen));
-		if(!Domain.empty())
-		{
-			HasDomains = true;
-			if(HostLower == Domain)
-				return true;
-			if(HostLower.size() > Domain.size())
-			{
-				const size_t Start = HostLower.size() - Domain.size();
-				if(HostLower.compare(Start, Domain.size(), Domain) == 0 && HostLower[Start - 1] == '.')
-					return true;
-			}
-		}
-
-		if(!pSep)
-			break;
-		pTokenStart = pSep + 1;
-	}
-
-	return false;
-}
-
 static bool IsAllowedChatMediaHost(const std::string &HostLower)
 {
-	if(!g_Config.m_BcChatMediaContentFilter)
-		return true;
-	if(HostLower.empty())
-		return false;
-
-	bool HasConfiguredDomains = false;
-	if(IsAllowedChatMediaHostByDomainList(HostLower, g_Config.m_BcChatMediaAllowedDomains, HasConfiguredDomains))
-		return true;
-	if(HasConfiguredDomains)
-		return false;
-
-	bool HasDefaultDomains = false;
-	return IsAllowedChatMediaHostByDomainList(HostLower, s_pDefaultChatMediaAllowedDomains, HasDefaultDomains);
+	return ChatMediaSecurity::IsAllowedHost(HostLower, g_Config.m_BcChatMediaAllowedDomains, g_Config.m_BcChatMediaContentFilter != 0);
 }
 
 static bool IsAllowedChatMediaUrl(const char *pUrl)
 {
-	if(!g_Config.m_BcChatMediaContentFilter)
-		return true;
-	if(pUrl == nullptr || pUrl[0] == '\0')
+	std::string HostLower;
+	if(!ChatMediaSecurity::ValidateUrl(pUrl, HostLower))
 		return false;
-	return IsAllowedChatMediaHost(ExtractUrlHostLower(pUrl));
+	return IsAllowedChatMediaHost(HostLower);
 }
 
 static bool IsYouTubeUrl(const std::string &Url)
@@ -624,76 +544,6 @@ static bool IsBlockedMediaExtension(const std::string &Ext)
 static bool IsLikelyMediaExtension(const std::string &Ext)
 {
 	return IsLikelyImageExtension(Ext) || IsLikelyVideoExtension(Ext);
-}
-
-static bool IsPngSignature(const unsigned char *pData, size_t DataSize)
-{
-	static const unsigned char s_aPngSig[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
-	return DataSize >= 8 && mem_comp(pData, s_aPngSig, 8) == 0;
-}
-
-static bool IsJpegSignature(const unsigned char *pData, size_t DataSize)
-{
-	return DataSize >= 3 && pData[0] == 0xff && pData[1] == 0xd8 && pData[2] == 0xff;
-}
-
-static bool IsWebpSignature(const unsigned char *pData, size_t DataSize)
-{
-	return DataSize >= 12 && mem_comp(pData, "RIFF", 4) == 0 && mem_comp(pData + 8, "WEBP", 4) == 0;
-}
-
-static bool IsBmpSignature(const unsigned char *pData, size_t DataSize)
-{
-	return DataSize >= 2 && pData[0] == 'B' && pData[1] == 'M';
-}
-
-static bool IsMp4LikeSignature(const unsigned char *pData, size_t DataSize)
-{
-	return DataSize >= 12 && mem_comp(pData + 4, "ftyp", 4) == 0;
-}
-
-static bool IsWebmSignature(const unsigned char *pData, size_t DataSize)
-{
-	static const unsigned char s_aWebmSig[4] = {0x1a, 0x45, 0xdf, 0xa3};
-	return DataSize >= 4 && mem_comp(pData, s_aWebmSig, 4) == 0;
-}
-
-static bool IsAviSignature(const unsigned char *pData, size_t DataSize)
-{
-	return DataSize >= 12 && mem_comp(pData, "RIFF", 4) == 0 && mem_comp(pData + 8, "AVI ", 4) == 0;
-}
-
-static bool IsFlvSignature(const unsigned char *pData, size_t DataSize)
-{
-	return DataSize >= 3 && mem_comp(pData, "FLV", 3) == 0;
-}
-
-static bool IsMpegProgramStreamSignature(const unsigned char *pData, size_t DataSize)
-{
-	static const unsigned char s_aMpegPsSig[4] = {0x00, 0x00, 0x01, 0xba};
-	return DataSize >= 4 && mem_comp(pData, s_aMpegPsSig, 4) == 0;
-}
-
-static bool IsMpegTransportStreamSignature(const unsigned char *pData, size_t DataSize)
-{
-	return DataSize >= 376 && pData[0] == 0x47 && pData[188] == 0x47;
-}
-
-static bool IsOggSignature(const unsigned char *pData, size_t DataSize)
-{
-	return DataSize >= 4 && mem_comp(pData, "OggS", 4) == 0;
-}
-
-static bool IsImagePayloadSignature(const unsigned char *pData, size_t DataSize)
-{
-	return IsPngSignature(pData, DataSize) || IsJpegSignature(pData, DataSize) || IsGifSignature(pData, DataSize) || IsWebpSignature(pData, DataSize) || IsBmpSignature(pData, DataSize);
-}
-
-static bool IsVideoPayloadSignature(const unsigned char *pData, size_t DataSize)
-{
-	return IsMp4LikeSignature(pData, DataSize) || IsWebmSignature(pData, DataSize) || IsOggSignature(pData, DataSize) ||
-		IsAviSignature(pData, DataSize) || IsFlvSignature(pData, DataSize) || IsMpegProgramStreamSignature(pData, DataSize) ||
-		IsMpegTransportStreamSignature(pData, DataSize);
 }
 
 static std::string ToLowerAscii(std::string Value)
@@ -1347,6 +1197,7 @@ void CChatMedia::ResetLine(SChatMediaLine &Media, IGraphics *pGraphics)
 	Media.m_vMediaCandidates.clear();
 	Media.m_MediaCandidateIndex = -1;
 	Media.m_MediaRetryCount = 0;
+	Media.m_MediaRedirectCount = 0;
 	Media.m_MediaAnimated = false;
 	Media.m_MediaRevealed = false;
 	Media.m_MediaWidth = 0;
@@ -1455,6 +1306,7 @@ bool CChatMedia::QueueNextMediaCandidate(SChatMediaLine &Media, const char *pRea
 		str_copy(Media.m_aMediaUrl, Media.m_vMediaCandidates[CandidateIndex].c_str(), sizeof(Media.m_aMediaUrl));
 		Media.m_MediaState = EChatMediaState::QUEUED;
 		Media.m_MediaKind = MediaKindFromUrl(Media.m_aMediaUrl);
+		Media.m_MediaRedirectCount = 0;
 		Media.m_pMediaRequest = nullptr;
 		Media.m_pMediaDecodeJob = nullptr;
 		Media.m_MediaRevealed = false;
@@ -1507,6 +1359,7 @@ bool CChatMedia::RetryMediaLine(SChatMediaLine &Media)
 	MediaDecoder::UnloadFrames(Graphics(), Media.m_vMediaFrames);
 
 	Media.m_MediaRetryCount++;
+	Media.m_MediaRedirectCount = 0;
 	Media.m_MediaCandidateIndex = 0;
 	str_copy(Media.m_aMediaUrl, Media.m_vMediaCandidates.front().c_str(), sizeof(Media.m_aMediaUrl));
 	Media.m_MediaState = EChatMediaState::QUEUED;
@@ -1552,36 +1405,25 @@ void CChatMedia::StartMediaDownload(SChatMediaLine &Media)
 {
 	if(Media.m_MediaState != EChatMediaState::QUEUED || Media.m_aMediaUrl[0] == '\0')
 		return;
-	if(!IsMediaUrlAllowed(Media.m_aMediaUrl))
-	{
-		if(!QueueNextMediaCandidate(Media, "media type disabled"))
-			Media.m_MediaState = EChatMediaState::NONE;
-		return;
-	}
-	if((int)str_length(Media.m_aMediaUrl) >= 255)
+	std::string ValidHost;
+	if(!ChatMediaSecurity::ValidateUrl(Media.m_aMediaUrl, ValidHost) || !IsMediaUrlAllowed(Media.m_aMediaUrl))
 	{
 		if(g_Config.m_Debug)
-			log_debug("chat/media", "Skipping overlong URL (>255): %s", Media.m_aMediaUrl);
-		if(!QueueNextMediaCandidate(Media, "overlong URL"))
+			log_debug("chat/media", "Blocked unsafe or disallowed URL: %s", Media.m_aMediaUrl);
+		if(!QueueNextMediaCandidate(Media, "blocked by URL security policy"))
 			Media.m_MediaState = EChatMediaState::FAILED;
 		return;
 	}
-	for(const char *p = Media.m_aMediaUrl; *p; ++p)
-	{
-		if((unsigned char)*p < 32 || *p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')
-		{
-			if(g_Config.m_Debug)
-				log_debug("chat/media", "Skipping invalid URL characters: %s", Media.m_aMediaUrl);
-			if(!QueueNextMediaCandidate(Media, "invalid URL characters"))
-				Media.m_MediaState = EChatMediaState::FAILED;
-			return;
-		}
-	}
 
+	const bool IsDirect = IsDirectMediaUrl(Media.m_aMediaUrl);
 	std::shared_ptr<IHttpRequest> pGet = HttpGet(Media.m_aMediaUrl);
-	pGet->Timeout(CTimeout{8000, 0, 4096, 8});
-	pGet->MaxResponseSize(CHAT_MEDIA_MAX_RESPONSE_SIZE);
+	pGet->Timeout(CTimeout{6000, 15000, 4096, 6});
+	pGet->MaxResponseSize(IsDirect ? CHAT_MEDIA_MAX_RESPONSE_SIZE : CHAT_MEDIA_MAX_HTML_RESPONSE_SIZE);
 	pGet->FailOnErrorStatus(false);
+	pGet->FollowRedirects(false);
+	pGet->AllowHttp(false);
+	pGet->VerifyPeer(true);
+	pGet->RestrictToPublicIps(true);
 	pGet->LogProgress(HTTPLOG::NONE);
 	Media.m_pMediaRequest = pGet;
 	Media.m_MediaState = EChatMediaState::LOADING;
@@ -1819,85 +1661,111 @@ void CChatMedia::Update(CChat &Chat)
 			continue;
 
 		bool StartedDecode = false;
+		bool QueuedRedirect = false;
 		bool SuppressedBySettings = false;
 		const char *pFailureReason = "download failed";
 		const bool HttpDone = Line.m_Media.m_pMediaRequest->State() == EHttpState::DONE;
 		const int StatusCode = HttpDone ? Line.m_Media.m_pMediaRequest->StatusCode() : -1;
-		if(HttpDone && StatusCode >= 200 && StatusCode < 400)
+		const bool IsRedirectStatus = (StatusCode == 301 || StatusCode == 302 || StatusCode == 303 || StatusCode == 307 || StatusCode == 308);
+		if(HttpDone && IsRedirectStatus)
+		{
+			const std::string Location = Line.m_Media.m_pMediaRequest->ResultLocation();
+			std::string SafeRedirectUrl;
+			if(Line.m_Media.m_MediaRedirectCount < CHAT_MEDIA_MAX_REDIRECTS &&
+				ChatMediaSecurity::ResolveAndValidateRedirect(Line.m_Media.m_aMediaUrl, Location, g_Config.m_BcChatMediaAllowedDomains, g_Config.m_BcChatMediaContentFilter != 0, SafeRedirectUrl))
+			{
+				Line.m_Media.m_MediaRedirectCount++;
+				str_copy(Line.m_Media.m_aMediaUrl, SafeRedirectUrl.c_str(), sizeof(Line.m_Media.m_aMediaUrl));
+				Line.m_Media.m_MediaKind = MediaKindFromUrl(Line.m_Media.m_aMediaUrl);
+				Line.m_Media.m_MediaState = EChatMediaState::QUEUED;
+				QueuedRedirect = true;
+			}
+			else
+			{
+				pFailureReason = "unsafe or excessive redirect blocked";
+			}
+		}
+		else if(HttpDone && StatusCode == 200)
 		{
 			unsigned char *pResult = nullptr;
 			size_t ResultSize = 0;
 			Line.m_Media.m_pMediaRequest->Result(&pResult, &ResultSize);
-			if(pResult && ResultSize > 0)
+			const std::string ContentType = Line.m_Media.m_pMediaRequest->ResultContentType();
+			const std::string HostLower = ExtractUrlHostLower(Line.m_Media.m_aMediaUrl);
+			const bool IsKnownWrapperHost = HostIsOrEndsWith(HostLower, "tenor.com") || HostIsOrEndsWith(HostLower, "giphy.com") || HostIsOrEndsWith(HostLower, "imgur.com");
+			const bool AllowHtml = Line.m_Media.m_MediaResolveDepth < CHAT_MEDIA_MAX_RESOLVE_DEPTH && IsKnownWrapperHost && ResultSize <= (size_t)CHAT_MEDIA_MAX_HTML_RESPONSE_SIZE;
+			bool IsHtmlContentType = false;
+			if(pResult && ResultSize > 0 && ChatMediaSecurity::IsAllowedContentType(ContentType, AllowHtml, IsHtmlContentType))
 			{
 				MediaDecoder::UnloadFrames(Graphics(), Line.m_Media.m_vMediaFrames);
 
-				if(Line.m_Media.m_MediaResolveDepth < CHAT_MEDIA_MAX_RESOLVE_DEPTH)
+				if(IsHtmlContentType || IsLikelyHtmlDocument(pResult, ResultSize))
 				{
-					std::vector<std::string> vExtractedUrls;
-					ExtractMediaUrlsFromHtmlDocument(pResult, ResultSize, Line.m_Media.m_aMediaUrl, vExtractedUrls);
-					const int CandidateCountBefore = (int)Line.m_Media.m_vMediaCandidates.size();
-					InsertMediaCandidates(Line.m_Media, vExtractedUrls, Line.m_Media.m_MediaCandidateIndex + 1);
-					if((int)Line.m_Media.m_vMediaCandidates.size() > CandidateCountBefore)
+					if(AllowHtml)
 					{
-						Line.m_Media.m_MediaResolveDepth++;
-						if(g_Config.m_Debug)
-							log_debug("chat/media", "Extracted %d fallback candidates from HTML: %s", (int)Line.m_Media.m_vMediaCandidates.size() - CandidateCountBefore, Line.m_Media.m_aMediaUrl);
+						std::vector<std::string> vExtractedUrls;
+						ExtractMediaUrlsFromHtmlDocument(pResult, ResultSize, Line.m_Media.m_aMediaUrl, vExtractedUrls);
+						std::vector<std::string> vSafeUrls;
+						for(const auto &CandidateUrl : vExtractedUrls)
+						{
+							std::string CandHost;
+							if(ChatMediaSecurity::ValidateUrl(CandidateUrl.c_str(), CandHost) && IsAllowedChatMediaHost(CandHost))
+								vSafeUrls.push_back(CandidateUrl);
+						}
+						const int CandidateCountBefore = (int)Line.m_Media.m_vMediaCandidates.size();
+						InsertMediaCandidates(Line.m_Media, vSafeUrls, Line.m_Media.m_MediaCandidateIndex + 1);
+						if((int)Line.m_Media.m_vMediaCandidates.size() > CandidateCountBefore)
+						{
+							Line.m_Media.m_MediaResolveDepth++;
+							if(g_Config.m_Debug)
+								log_debug("chat/media", "Extracted %d safe fallback candidates from HTML: %s", (int)Line.m_Media.m_vMediaCandidates.size() - CandidateCountBefore, Line.m_Media.m_aMediaUrl);
+						}
 					}
-				}
-
-				const bool IsHtmlResponse = IsLikelyHtmlDocument(pResult, ResultSize);
-				if(IsHtmlResponse)
-				{
 					pFailureReason = "html response";
 				}
 				else
 				{
 					const std::string Ext = ExtractUrlExtensionLower(Line.m_Media.m_aMediaUrl);
-					const bool IsGif = IsGifSignature(pResult, ResultSize) || Ext == "gif";
-					const bool IsVideoCandidate = IsLikelyVideoExtension(Ext) || IsVideoPayloadSignature(pResult, ResultSize);
-					const bool IsImageCandidate = IsLikelyImageExtension(Ext) || IsImagePayloadSignature(pResult, ResultSize);
-					const bool IsAnimatedImageCandidate = IsLikelyAnimatedImageExtension(Ext) && !IsVideoCandidate;
+					const auto PayloadKind = ChatMediaSecurity::DetectStrictMediaKind(pResult, ResultSize);
 					EChatMediaKind MediaKind = EChatMediaKind::UNKNOWN;
-					if(IsGif || IsAnimatedImageCandidate)
-						MediaKind = EChatMediaKind::ANIMATED;
-					else if(IsVideoCandidate || (!IsImageCandidate && Ext.empty()))
-						MediaKind = EChatMediaKind::VIDEO;
-					else if(IsImageCandidate)
-						MediaKind = EChatMediaKind::PHOTO;
-
-					if(MediaKind == EChatMediaKind::UNKNOWN)
-						MediaKind = EChatMediaKind::VIDEO;
+					switch(PayloadKind)
+					{
+					case ChatMediaSecurity::EMediaPayloadKind::PHOTO: MediaKind = EChatMediaKind::PHOTO; break;
+					case ChatMediaSecurity::EMediaPayloadKind::ANIMATED: MediaKind = EChatMediaKind::ANIMATED; break;
+					case ChatMediaSecurity::EMediaPayloadKind::VIDEO: MediaKind = EChatMediaKind::VIDEO; break;
+					case ChatMediaSecurity::EMediaPayloadKind::UNKNOWN:
+					default:
+						MediaKind = EChatMediaKind::UNKNOWN;
+						break;
+					}
 					Line.m_Media.m_MediaKind = MediaKind;
 
 					if(!Ext.empty() && IsBlockedMediaExtension(Ext))
 					{
 						pFailureReason = "blocked extension";
 					}
-					else if(ResultSize < 16)
+					else if(MediaKind == EChatMediaKind::UNKNOWN)
 					{
-						pFailureReason = "payload too small";
+						pFailureReason = "invalid or unsafe media signature";
+					}
+					else if(!IsMediaKindAllowed(MediaKind))
+					{
+						SuppressedBySettings = true;
+						pFailureReason = "media type disabled";
 					}
 					else
 					{
-						if(!IsMediaKindAllowed(MediaKind))
-						{
-							SuppressedBySettings = true;
-							pFailureReason = "media type disabled";
-						}
-						else
-						{
-							StartedDecode = StartMediaDecode(Line.m_Media, MediaKind, pResult, ResultSize);
-							if(!StartedDecode)
-								pFailureReason = "decode job failed";
-						}
+						StartedDecode = StartMediaDecode(Line.m_Media, MediaKind, pResult, ResultSize);
+						if(!StartedDecode)
+							pFailureReason = "decode job failed";
 					}
 				}
 			}
-			else if(g_Config.m_Debug)
+			else
 			{
-				pFailureReason = "empty response";
-				log_debug("chat/media", "Empty HTTP response for media URL: %s", Line.m_Media.m_aMediaUrl);
+				pFailureReason = "disallowed content-type or empty response";
+				if(g_Config.m_Debug)
+					log_debug("chat/media", "Blocked Content-Type '%s' for media URL: %s", ContentType.c_str(), Line.m_Media.m_aMediaUrl);
 			}
 		}
 		else if(g_Config.m_Debug)
@@ -1910,7 +1778,7 @@ void CChatMedia::Update(CChat &Chat)
 		ActiveDownloads = std::max(0, ActiveDownloads - 1);
 		CompletedRequestsThisFrame++;
 
-		if(StartedDecode)
+		if(StartedDecode || QueuedRedirect)
 			continue;
 
 		if(QueueNextMediaCandidate(Line.m_Media, pFailureReason))
@@ -2208,8 +2076,8 @@ void ComputeChatMediaPreviewSize(int MediaWidth, int MediaHeight, float MaxPrevi
 
 void CChatMedia::OnConsoleInit()
 {
-	if(str_comp(g_Config.m_BcChatMediaAllowedDomains, "tenor.com; imgur.com; giphy.com") == 0)
-		str_copy(g_Config.m_BcChatMediaAllowedDomains, "tenor.com; imgur.com; giphy.com; gifs.teeworlds.xyz", sizeof(g_Config.m_BcChatMediaAllowedDomains));
+	if(str_comp(g_Config.m_BcChatMediaAllowedDomains, "tenor.com; imgur.com; giphy.com; gifs.teeworlds.xyz") == 0)
+		str_copy(g_Config.m_BcChatMediaAllowedDomains, ChatMediaSecurity::DEFAULT_ALLOWED_DOMAINS, sizeof(g_Config.m_BcChatMediaAllowedDomains));
 	Console()->Register("toggle_chat_media_hidden", "", CFGFLAG_CLIENT, ConToggleHideChatMedia, this, "Toggle hidden media mode in chat");
 }
 
@@ -2226,16 +2094,64 @@ void CChatMedia::ConToggleHideChatMedia(IConsole::IResult *pResult, void *pUserD
 
 void CChatMedia::OnChatLineAdded(CChat &Chat, SChatMediaLine &Media, const char *pText)
 {
-	(void)Chat;
 	if(!g_Config.m_BcChatMediaPreview || !AnyMediaAllowed() || !pText)
 		return;
 	std::vector<std::string> vMediaUrls;
 	ExtractMediaUrlsFromText(pText, vMediaUrls);
-	SetMediaCandidates(Media, vMediaUrls);
-	if(!Media.m_vMediaCandidates.empty())
-		QueueMediaDownload(Media);
-	else if(g_Config.m_Debug && str_find(pText, "http"))
-		log_debug("chat/media", "No usable media candidates in message: %s", pText);
+	std::vector<std::string> vSafeCandidates;
+	for(const auto &Candidate : vMediaUrls)
+	{
+		std::string HostLower;
+		if(ChatMediaSecurity::ValidateUrl(Candidate.c_str(), HostLower) && IsAllowedChatMediaHost(HostLower))
+			vSafeCandidates.push_back(Candidate);
+	}
+	SetMediaCandidates(Media, vSafeCandidates);
+	if(Media.m_vMediaCandidates.empty())
+	{
+		if(g_Config.m_Debug && str_find(pText, "http"))
+			log_debug("chat/media", "No safe media candidates in message: %s", pText);
+		return;
+	}
+
+	if(!IsMediaUrlAllowed(Media.m_aMediaUrl))
+	{
+		if(!QueueNextMediaCandidate(Media, "media type disabled"))
+		{
+			Media.m_MediaState = EChatMediaState::NONE;
+			return;
+		}
+		Media.m_MediaState = EChatMediaState::NONE;
+	}
+
+	// Default safe policy: Click-to-Load (zero HTTP requests until user clicks)
+	if(!g_Config.m_FcChatMediaAutoLoad)
+	{
+		Media.m_MediaState = EChatMediaState::PENDING_CONSENT;
+		return;
+	}
+
+	// Auto-load rate limiting (prevent chat flood DoS)
+	const int64_t Now = time_get();
+	const int64_t Freq = time_freq();
+	if(m_LastAutoQueueTick != 0 && Freq > 0 && ((Now - m_LastAutoQueueTick) * 1000) / Freq < CHAT_MEDIA_AUTO_RATE_LIMIT_MS)
+	{
+		Media.m_MediaState = EChatMediaState::PENDING_CONSENT;
+		return;
+	}
+	int ActiveOrQueued = 0;
+	for(int i = 0; i < CChat::MAX_LINES; ++i)
+	{
+		const auto St = Chat.m_aLines[i].m_Media.m_MediaState;
+		if(St == EChatMediaState::QUEUED || St == EChatMediaState::LOADING || St == EChatMediaState::DECODING)
+			ActiveOrQueued++;
+	}
+	if(ActiveOrQueued >= CHAT_MEDIA_MAX_AUTO_QUEUED)
+	{
+		Media.m_MediaState = EChatMediaState::PENDING_CONSENT;
+		return;
+	}
+	m_LastAutoQueueTick = Now;
+	QueueMediaDownload(Media);
 }
 
 vec2 CChatMedia::ChatMousePos() const
@@ -2317,6 +2233,30 @@ bool CChatMedia::OnChatInput(CChat &Chat, const IInput::CEvent &Event)
 		}
 	}
 
+	if((Event.m_Flags & IInput::FLAG_PRESS) && Event.m_Key == KEY_MOUSE_1 && g_Config.m_BcChatMediaPreview &&
+		(Client()->State() == IClient::STATE_ONLINE || Client()->State() == IClient::STATE_DEMOPLAYBACK))
+	{
+		const vec2 MousePos = ChatMousePos();
+		for(int LineIndex = 0; LineIndex < CChat::MAX_LINES; ++LineIndex)
+		{
+			CChat::CLine &Line = Chat.m_aLines[LineIndex];
+			SChatMediaLine &Media = Line.m_Media;
+			if(!Line.m_Initialized || !Media.m_MediaPreviewRectValid || Media.m_MediaState != EChatMediaState::PENDING_CONSENT)
+				continue;
+			const SChatMediaRenderRect &Rect = Media.m_MediaPreviewRect;
+			if(MousePos.x >= Rect.m_X && MousePos.x <= Rect.m_X + Rect.m_W &&
+				MousePos.y >= Rect.m_Y && MousePos.y <= Rect.m_Y + Rect.m_H)
+			{
+				Media.m_MediaRedirectCount = 0;
+				QueueMediaDownload(Media);
+				Line.m_aYOffset[0] = -1.0f;
+				Line.m_aYOffset[1] = -1.0f;
+				Chat.RebuildChat();
+				return true;
+			}
+		}
+	}
+
 	if((Event.m_Flags & IInput::FLAG_PRESS) && Event.m_Key == KEY_MOUSE_1 && m_HideMediaByBind)
 	{
 		const vec2 MousePos = ChatMousePos();
@@ -2369,10 +2309,10 @@ void CChatMedia::PrepareLineLayout(SChatMediaLine &Media, int OffsetType, float 
 			TotalHeight += FontSize * 0.4f + Media.m_aMediaPreviewHeight[OffsetType];
 		}
 	}
-	else if(ShowMediaSlot && (Media.m_MediaState == EChatMediaState::QUEUED || Media.m_MediaState == EChatMediaState::LOADING || Media.m_MediaState == EChatMediaState::DECODING))
+	else if(ShowMediaSlot && (Media.m_MediaState == EChatMediaState::PENDING_CONSENT || Media.m_MediaState == EChatMediaState::QUEUED || Media.m_MediaState == EChatMediaState::LOADING || Media.m_MediaState == EChatMediaState::DECODING))
 	{
 		Media.m_aMediaPreviewWidth[OffsetType] = std::min(LineWidth, (float)g_Config.m_BcChatMediaPreviewMaxWidth) * CHAT_MEDIA_PREVIEW_SIZE_SCALE;
-		Media.m_aMediaPreviewHeight[OffsetType] = std::max(FontSize * 1.2f, 12.0f) * CHAT_MEDIA_PREVIEW_SIZE_SCALE;
+		Media.m_aMediaPreviewHeight[OffsetType] = std::max(FontSize * (Media.m_MediaState == EChatMediaState::PENDING_CONSENT ? 1.55f : 1.2f), 14.0f) * CHAT_MEDIA_PREVIEW_SIZE_SCALE;
 		TotalHeight += FontSize * 0.4f + Media.m_aMediaPreviewHeight[OffsetType];
 	}
 	else if(ShowMediaSlot && Media.m_MediaState == EChatMediaState::FAILED)
@@ -2439,6 +2379,27 @@ void CChatMedia::RenderLinePreview(SChatMediaLine &Media, float PreviewX, float 
 			Media.m_MediaPreviewRect = {PreviewX, PreviewY, PreviewW, PreviewH};
 			Media.m_MediaPreviewRectValid = true;
 		}
+	}
+	else if(Media.m_MediaState == EChatMediaState::PENDING_CONSENT)
+	{
+		DrawMediaPreviewFrame(ColorRGBA(0.10f, 0.14f, 0.20f, 0.88f * Blend), InnerPreviewX, InnerPreviewY, InnerPreviewW, InnerPreviewH, InnerPreviewRounding);
+		const std::string HostLower = ExtractUrlHostLower(Media.m_aMediaUrl);
+		const std::string KindLabel = MediaPlaceholderText(Media);
+		char aConsentLabel[160];
+		str_format(aConsentLabel, sizeof(aConsentLabel), "Clic para cargar %s · %s", KindLabel.c_str(), HostLower.empty() ? "HTTPS" : HostLower.c_str());
+		CTextCursor ConsentCursor;
+		const float ConsentFont = FontSize * 0.68f;
+		ConsentCursor.SetPosition(vec2(InnerPreviewX + FontSize * 0.4f, InnerPreviewY + std::max(FontSize * 0.15f, (InnerPreviewH - ConsentFont) / 2.0f)));
+		ConsentCursor.m_FontSize = ConsentFont;
+		ConsentCursor.m_LineWidth = std::max(10.0f, InnerPreviewW - FontSize * 0.8f);
+		ConsentCursor.m_MaxLines = 1;
+		ConsentCursor.m_Flags = TEXTFLAG_RENDER | TEXTFLAG_ELLIPSIS_AT_END;
+		TextRender()->TextColor(0.75f, 0.90f, 1.0f, 0.95f * Blend);
+		TextRender()->TextEx(&ConsentCursor, aConsentLabel);
+		TextRender()->TextColor(TextRender()->DefaultTextColor());
+		Media.m_MediaRetryRectValid = false;
+		Media.m_MediaPreviewRect = {PreviewX, PreviewY, PreviewW, PreviewH};
+		Media.m_MediaPreviewRectValid = true;
 	}
 	else if(Media.m_MediaState == EChatMediaState::QUEUED || Media.m_MediaState == EChatMediaState::LOADING || Media.m_MediaState == EChatMediaState::DECODING)
 	{

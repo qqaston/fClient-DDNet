@@ -3138,6 +3138,7 @@ if(CLIENT)
     components/bestclient/ui_theme/widgets.h
     components/bestclient/chat_media.cpp
     components/bestclient/chat_media.h
+    components/bestclient/chat_media_security.h
     components/bestclient/ego_finished_maps.cpp
     components/bestclient/saved_maps.cpp
     components/bestclient/saved_maps.h
@@ -4199,6 +4200,7 @@ if((GTEST_FOUND OR DOWNLOAD_GTEST) AND SERVER)
     thread_test.cpp
     time_test.cpp
     timestamp_test.cpp
+    chat_media_security_test.cpp # fclient
     training_map_test.cpp # bestclient
     unix_test.cpp
     uuid_test.cpp
