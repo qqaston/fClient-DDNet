@@ -181,8 +181,15 @@ void FormatRelativePlayedTime(int64_t PlayedAt, char *pBuf, size_t BufSize)
 	{
 		const std::time_t Ts = static_cast<std::time_t>(PlayedAt);
 		std::tm LocalTm{};
-		localtime_r(&Ts, &LocalTm);
-		str_format(pBuf, BufSize, "%02d/%02d", LocalTm.tm_mday, LocalTm.tm_mon + 1);
+#if defined(_WIN32)
+		const bool TimeOk = localtime_s(&LocalTm, &Ts) == 0;
+#else
+		const bool TimeOk = localtime_r(&Ts, &LocalTm) != nullptr;
+#endif
+		if(TimeOk)
+			str_format(pBuf, BufSize, "%02d/%02d", LocalTm.tm_mday, LocalTm.tm_mon + 1);
+		else
+			str_copy(pBuf, "-", BufSize);
 	}
 }
 
